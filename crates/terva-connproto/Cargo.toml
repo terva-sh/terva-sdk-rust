@@ -1,0 +1,12 @@
+[package]
+name = "terva-connproto"
+description = "terva connector-protocol (connproto) frame types, golden-tested against the host corpus"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }

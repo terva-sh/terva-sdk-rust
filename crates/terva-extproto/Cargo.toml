@@ -1,0 +1,14 @@
+[package]
+name = "terva-extproto"
+description = "terva extension-protocol (extproto) frame types, golden-tested against the host corpus"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+# raw_value: schema/args/chat-tunnel payloads pass through byte-exact.
+serde_json = { workspace = true, features = ["raw_value"] }
+terva-wire = { workspace = true }

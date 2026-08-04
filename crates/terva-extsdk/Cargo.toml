@@ -1,0 +1,17 @@
+[package]
+name = "terva-extsdk"
+description = "terva extension author SDK: the registration/run loop, host dirs, jail, tool results, and the protocol-5 connector carrier"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde_json = { workspace = true, features = ["raw_value"] }
+terva-wire = { workspace = true }
+terva-extproto = { path = "../terva-extproto", version = "0.1.0" }
+# The connector carrier (extension protocol 5): the extension hosts the
+# standalone connector SDK's engine over the chat envelope tunnel.
+terva-connproto = { workspace = true }
+terva-connsdk = { path = "../terva-connsdk", version = "0.1.0" }

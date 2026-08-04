@@ -1,0 +1,33 @@
+name: CI
+
+# GitHub only: Forgejo Actions also reads .github/workflows/, and the
+# internal push is already gated by `just ci` locally. Mirrors `just ci`.
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: rustfmt
+        run: |
+          cargo fmt --check
+          cargo fmt --check --manifest-path templates/bridge/Cargo.toml
+      - name: clippy
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy --manifest-path templates/bridge/Cargo.toml --all-targets -- -D warnings
+      - name: test
+        run: cargo test --workspace --locked
+      - name: template build
+        run: cargo build --manifest-path templates/bridge/Cargo.toml

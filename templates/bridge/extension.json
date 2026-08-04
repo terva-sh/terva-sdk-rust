@@ -1,0 +1,9 @@
+{
+  "name": "bridge",
+  "version": "0.1.0",
+  "exec": "./run.sh",
+  "language": "rust",
+  "description": "Template: one echo tool plus a stub chat connector (protocol-5 carrier).",
+  "enabled": true,
+  "connector": true
+}
