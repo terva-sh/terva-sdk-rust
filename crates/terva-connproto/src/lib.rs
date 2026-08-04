@@ -151,6 +151,31 @@ pub struct HelloFromConn {
     pub protocol_min: i64,
     pub protocol_max: i64,
     pub capabilities: Capabilities,
+    /// Declares the connector's own age recipient and the JSON Pointers in
+    /// its state file that hold sealed values, so the host can re-seal them
+    /// during a key rotation without ever holding the connector's private
+    /// key. Additive and optional — an older connector omits it, an older
+    /// host ignores it, so no protocol bump. The handshake is the ONLY
+    /// source the host trusts for a recipient: the state file is writable
+    /// by anything that can write `$TERVA_HOME`, so a recipient read from
+    /// there would upgrade "can write this file" into "can read everything
+    /// written to it from now on".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secrets: Option<SecretsDecl>,
+}
+
+/// A connector's declaration of how it keeps its own secrets — a
+/// declaration, not a request; nothing waits on a reply.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SecretsDecl {
+    /// The connector's age public key (`age1…`).
+    pub recipient: String,
+    /// JSON Pointers into the connector's state file. Declared rather than
+    /// discovered: scanning for the encryption marker proves what IS
+    /// sealed, never what SHOULD have been.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
 }
 
 /// Successful `connect` — the service session is live.
@@ -609,11 +634,56 @@ mod tests {
             protocol_min: 2,
             protocol_max: 2,
             capabilities: Capabilities::default(),
+            secrets: None,
         });
         assert_eq!(
             encode(&frame),
             r#"{"type":"hello","name":"matrix","version":"0.1.0","protocol_min":2,"protocol_max":2,"capabilities":{}}"#
         );
+    }
+
+    // The secrets declaration is additive: absent stays absent (pinned by the
+    // golden above), and when present it mirrors Go's SecretsDecl field order
+    // (recipient, then paths — paths omitted when empty).
+    #[test]
+    fn hello_secrets_declaration_shape() {
+        let frame = ConnFrame::Hello(HelloFromConn {
+            name: "matrix".into(),
+            protocol_min: 1,
+            protocol_max: 2,
+            secrets: Some(SecretsDecl {
+                recipient: "age1qqnc7wxlj7qktav9zuaf5rnjhs0f5cvd3s8b25g4wyddjm2dq4vqu2gyxs".into(),
+                paths: vec!["/access_token".into()],
+            }),
+            ..Default::default()
+        });
+        assert_eq!(
+            encode(&frame),
+            r#"{"type":"hello","name":"matrix","protocol_min":1,"protocol_max":2,"capabilities":{},"secrets":{"recipient":"age1qqnc7wxlj7qktav9zuaf5rnjhs0f5cvd3s8b25g4wyddjm2dq4vqu2gyxs","paths":["/access_token"]}}"#
+        );
+
+        // A declaration with no paths omits them (Go omitempty parity), and a
+        // host that predates the field simply never reads it — decode of a
+        // secrets-free hello yields None.
+        let bare = ConnFrame::Hello(HelloFromConn {
+            name: "irc".into(),
+            protocol_min: 1,
+            protocol_max: 1,
+            secrets: Some(SecretsDecl {
+                recipient: "age1qqnc7wxlj7qktav9zuaf5rnjhs0f5cvd3s8b25g4wyddjm2dq4vqu2gyxs".into(),
+                paths: vec![],
+            }),
+            ..Default::default()
+        });
+        assert!(encode(&bare).ends_with(
+            r#""secrets":{"recipient":"age1qqnc7wxlj7qktav9zuaf5rnjhs0f5cvd3s8b25g4wyddjm2dq4vqu2gyxs"}}"#
+        ));
+
+        let decoded: HelloFromConn = serde_json::from_str(
+            r#"{"name":"irc","protocol_min":1,"protocol_max":1,"capabilities":{}}"#,
+        )
+        .expect("decode");
+        assert!(decoded.secrets.is_none());
     }
 
     #[test]

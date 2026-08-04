@@ -122,6 +122,11 @@ pub(crate) fn open(
         protocol_min: decl.role.protocol_min,
         protocol_max: decl.role.protocol_max,
         capabilities: decl.role.capabilities.clone(),
+        // A carried connector is an extension: it lives in ext-data, is
+        // spawned by the driver, and dies with it — the brokered secret
+        // API (extension protocol 6) is its storage story, not a key of
+        // its own. Only standalone connectors declare sealed state.
+        secrets: None,
     };
     let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(CHAT_ENGINE_BUFFER);
     let engine_id = id.clone();

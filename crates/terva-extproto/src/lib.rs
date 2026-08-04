@@ -29,7 +29,14 @@
 //! on `session_start`; 3 refreshable context + host tool calls + session
 //! reads; 4 per-session tool withdrawal; 5 the connector role
 //! (experimental) — `register_connector` plus the `chat_open` / `chat` /
-//! `chat_close` / `chat_down` envelope.
+//! `chat_close` / `chat_down` envelope; 6 extension secrets —
+//! `secret_set` / `secret_get` / `secret_delete` / `secret_list` let an
+//! extension keep credentials it acquires at RUNTIME without writing them
+//! to `ext-data/` in the clear. The host seals them into its own scoped
+//! store; scoping is HOST-enforced (the driver substitutes the calling
+//! extension's manifest name — the frames carry no scope to forge). These
+//! BLOCK on a reply, so an extension that needs them declares
+//! `min_protocol(6)` rather than hanging against a v5 host.
 
 use std::collections::HashMap;
 
@@ -37,7 +44,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 /// The wire revision this crate speaks (`extproto.ProtocolVersion`).
-pub const PROTOCOL_VERSION: i64 = 5;
+pub const PROTOCOL_VERSION: i64 = 6;
 
 /// Frame cap, shared with every terva stdio protocol.
 pub use terva_wire::MAX_FRAME_BYTES;
@@ -376,6 +383,41 @@ pub struct ReadSessionFromExt {
     pub session_id: String,
 }
 
+/// Store one secret under the calling extension's own scope (protocol 6).
+/// The frame carries no scope: the host substitutes the extension's
+/// manifest name, so there is nothing here to forge. An empty value
+/// deletes, so a caller clearing a credential need not pick a verb.
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct SecretSetFromExt {
+    pub id: String,
+    pub key: String,
+    pub value: String,
+}
+
+/// Read back one secret the extension itself stored (protocol 6).
+///
+/// Deliberately NOT a way to read config secrets: those already arrive
+/// opened, through `hello_ack` and `config_update`, and a third path to
+/// one value is how they drift.
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct SecretGetFromExt {
+    pub id: String,
+    pub key: String,
+}
+
+/// Forget one secret (protocol 6). Missing is not an error.
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct SecretDeleteFromExt {
+    pub id: String,
+    pub key: String,
+}
+
+/// Ask for the extension's own key NAMES (protocol 6) — never values.
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct SecretListFromExt {
+    pub id: String,
+}
+
 /// Spontaneous panel open, uncoupled from any command invocation.
 #[derive(Debug, Clone, Serialize)]
 pub struct OpenPanelFromExt {
@@ -539,6 +581,14 @@ pub enum ExtFrame {
     Chat(ChatFrame),
     #[serde(rename = "chat_down")]
     ChatDown(ChatDownFromExt),
+    #[serde(rename = "secret_set")]
+    SecretSet(SecretSetFromExt),
+    #[serde(rename = "secret_get")]
+    SecretGet(SecretGetFromExt),
+    #[serde(rename = "secret_delete")]
+    SecretDelete(SecretDeleteFromExt),
+    #[serde(rename = "secret_list")]
+    SecretList(SecretListFromExt),
 }
 
 impl ExtFrame {
@@ -574,6 +624,10 @@ impl ExtFrame {
             ExtFrame::RegisterConnector => "register_connector",
             ExtFrame::Chat(_) => "chat",
             ExtFrame::ChatDown(_) => "chat_down",
+            ExtFrame::SecretSet(_) => "secret_set",
+            ExtFrame::SecretGet(_) => "secret_get",
+            ExtFrame::SecretDelete(_) => "secret_delete",
+            ExtFrame::SecretList(_) => "secret_list",
         }
     }
 }
@@ -700,6 +754,38 @@ pub struct SessionDataFromHost {
     pub not_found: bool,
 }
 
+/// Answers `secret_get` (protocol 6). `found` distinguishes "absent" from
+/// "present and empty" — an extension asking for a token it has not stored
+/// yet is the normal first-run path, not an error.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct SecretValueFromHost {
+    pub id: String,
+    pub found: bool,
+    pub value: String,
+    pub error: String,
+}
+
+/// Answers `secret_set` and `secret_delete` (protocol 6).
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct SecretAckFromHost {
+    pub id: String,
+    pub error: String,
+}
+
+/// Answers `secret_list` (protocol 6) with key NAMES only. Never values:
+/// a listing surface that returns values is one mistake away from being a
+/// listing surface that leaks.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct SecretKeysFromHost {
+    pub id: String,
+    #[serde(deserialize_with = "null_default")]
+    pub keys: Vec<String>,
+    pub error: String,
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct PanelKeyFromHost {
@@ -773,6 +859,9 @@ pub enum HostFrame {
     HostToolResult(HostToolResultFromHost),
     SessionList(SessionListFromHost),
     SessionData(SessionDataFromHost),
+    SecretValue(SecretValueFromHost),
+    SecretAck(SecretAckFromHost),
+    SecretKeys(SecretKeysFromHost),
     PanelKey(PanelKeyFromHost),
     PanelResize(PanelResizeFromHost),
     PanelClose(PanelCloseFromHost),
@@ -794,6 +883,9 @@ impl HostFrame {
             HostFrame::HostToolResult(_) => "host_tool_result",
             HostFrame::SessionList(_) => "session_list",
             HostFrame::SessionData(_) => "session_data",
+            HostFrame::SecretValue(_) => "secret_value",
+            HostFrame::SecretAck(_) => "secret_ack",
+            HostFrame::SecretKeys(_) => "secret_keys",
             HostFrame::PanelKey(_) => "panel_key",
             HostFrame::PanelResize(_) => "panel_resize",
             HostFrame::PanelClose(_) => "panel_close",
@@ -830,6 +922,9 @@ impl HostFrame {
             "host_tool_result" => serde_json::from_slice(line).map(HostFrame::HostToolResult),
             "session_list" => serde_json::from_slice(line).map(HostFrame::SessionList),
             "session_data" => serde_json::from_slice(line).map(HostFrame::SessionData),
+            "secret_value" => serde_json::from_slice(line).map(HostFrame::SecretValue),
+            "secret_ack" => serde_json::from_slice(line).map(HostFrame::SecretAck),
+            "secret_keys" => serde_json::from_slice(line).map(HostFrame::SecretKeys),
             "panel_key" => serde_json::from_slice(line).map(HostFrame::PanelKey),
             "panel_resize" => serde_json::from_slice(line).map(HostFrame::PanelResize),
             "panel_close" => serde_json::from_slice(line).map(HostFrame::PanelClose),

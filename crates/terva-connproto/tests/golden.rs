@@ -46,6 +46,7 @@ fn golden_encode_hello() {
                     sends_files: true,
                     ..Default::default()
                 },
+                secrets: None,
             }),
             r#"{"type":"hello","name":"discord","version":"1.0.0","protocol_min":1,"protocol_max":1,"capabilities":{"max_text_len":2000,"typing_refresh_ms":8000,"sends_images":true,"sends_files":true}}"#,
         ),

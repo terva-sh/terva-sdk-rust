@@ -443,3 +443,100 @@ fn golden_decode_connector_role() {
     };
     assert_eq!(close.id, "s1");
 }
+
+// ---------------------------------------------------------------------------
+// Protocol 6: the extension secret verbs. Wire names and shapes source-
+// verified against extproto.go @ e6d607ee (the Go golden table does not
+// cover them). The requests carry NO scope field — the driver substitutes
+// the calling extension's manifest name, so there is nothing to forge.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn golden_encode_secret_requests() {
+    assert_cases(vec![
+        (
+            "secret_set",
+            ExtFrame::SecretSet(SecretSetFromExt {
+                id: "q1".into(),
+                key: "oauth_token".into(),
+                value: "tok-123".into(),
+            }),
+            r#"{"type":"secret_set","id":"q1","key":"oauth_token","value":"tok-123"}"#,
+        ),
+        (
+            // An empty value deletes host-side; the field still travels
+            // (Go has no omitempty on Value).
+            "secret_set empty value",
+            ExtFrame::SecretSet(SecretSetFromExt {
+                id: "q2".into(),
+                key: "oauth_token".into(),
+                value: String::new(),
+            }),
+            r#"{"type":"secret_set","id":"q2","key":"oauth_token","value":""}"#,
+        ),
+        (
+            "secret_get",
+            ExtFrame::SecretGet(SecretGetFromExt {
+                id: "q3".into(),
+                key: "oauth_token".into(),
+            }),
+            r#"{"type":"secret_get","id":"q3","key":"oauth_token"}"#,
+        ),
+        (
+            "secret_delete",
+            ExtFrame::SecretDelete(SecretDeleteFromExt {
+                id: "q4".into(),
+                key: "oauth_token".into(),
+            }),
+            r#"{"type":"secret_delete","id":"q4","key":"oauth_token"}"#,
+        ),
+        (
+            "secret_list",
+            ExtFrame::SecretList(SecretListFromExt { id: "q5".into() }),
+            r#"{"type":"secret_list","id":"q5"}"#,
+        ),
+    ]);
+}
+
+#[test]
+fn golden_decode_secret_replies() {
+    let HostFrame::SecretValue(v) =
+        parse(r#"{"type":"secret_value","id":"q3","found":true,"value":"tok-123"}"#)
+    else {
+        panic!("expected secret_value");
+    };
+    assert!(v.found);
+    assert_eq!(v.value, "tok-123");
+    assert!(v.error.is_empty());
+
+    // Absent is not an error: found=false with the value omitted.
+    let HostFrame::SecretValue(v) = parse(r#"{"type":"secret_value","id":"q3","found":false}"#)
+    else {
+        panic!("expected secret_value");
+    };
+    assert!(!v.found);
+    assert!(v.value.is_empty());
+
+    let HostFrame::SecretAck(a) = parse(r#"{"type":"secret_ack","id":"q1"}"#) else {
+        panic!("expected secret_ack");
+    };
+    assert!(a.error.is_empty());
+    let HostFrame::SecretAck(a) =
+        parse(r#"{"type":"secret_ack","id":"q1","error":"no secret broker wired"}"#)
+    else {
+        panic!("expected secret_ack");
+    };
+    assert_eq!(a.error, "no secret broker wired");
+
+    let HostFrame::SecretKeys(k) =
+        parse(r#"{"type":"secret_keys","id":"q5","keys":["oauth_token","cursor"]}"#)
+    else {
+        panic!("expected secret_keys");
+    };
+    assert_eq!(k.keys, ["oauth_token", "cursor"]);
+    // Go marshals a nil slice as null; decode must not choke.
+    let HostFrame::SecretKeys(k) = parse(r#"{"type":"secret_keys","id":"q5","keys":null}"#) else {
+        panic!("expected secret_keys");
+    };
+    assert!(k.keys.is_empty());
+}

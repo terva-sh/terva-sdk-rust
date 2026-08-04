@@ -43,6 +43,7 @@ fn config() -> ServeConfig {
         protocol_min: 2,
         protocol_max: 2,
         capabilities: Capabilities::default(),
+        secrets: None,
     }
 }
 

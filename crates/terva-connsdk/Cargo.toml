@@ -10,5 +10,8 @@ repository.workspace = true
 [dependencies]
 serde_json = { workspace = true }
 tracing = { workspace = true }
+age = { workspace = true }
+base64 = { workspace = true }
 terva-wire = { workspace = true }
 terva-connproto = { workspace = true }
+terva-env = { workspace = true }

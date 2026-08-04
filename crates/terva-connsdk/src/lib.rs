@@ -31,9 +31,12 @@ use std::thread;
 
 use terva_connproto::{
     Capabilities, ConnFrame, ConnectErrorFromConn, ConnectedFromConn, HelloFromConn, HostFrame,
-    ParsedHostFrame, ResultFromConn, TypingFromHost, WarnFromConn,
+    ParsedHostFrame, ResultFromConn, SecretsDecl, TypingFromHost, WarnFromConn,
 };
 use terva_wire::{FrameReader, MAX_FRAME_BYTES};
+
+pub mod sealed;
+pub use sealed::SealedState;
 
 /// What we declare in `hello`. Capabilities grow per PLAN.md phase — never
 /// declare a feature ahead of its implementation.
@@ -43,6 +46,34 @@ pub struct ServeConfig {
     pub protocol_min: i64,
     pub protocol_max: i64,
     pub capabilities: Capabilities,
+    /// When set, declares this connector's sealed state in the handshake, so
+    /// the host can re-seal it during a key rotation without holding the
+    /// connector's key. Set it to the same [`SealedState`] the connector
+    /// loads and saves with. The handshake is the ONLY source the host
+    /// trusts for a recipient: the state file is writable by anything that
+    /// can write `$TERVA_HOME`, so reading it from there would turn write
+    /// access into future read access.
+    pub secrets: Option<SealedState>,
+}
+
+impl ServeConfig {
+    /// The handshake declaration, or `None` when this connector keeps no
+    /// sealed state or has not been configured yet. A connector with no key
+    /// of its own has nothing to declare — announcing a recipient it does
+    /// not have would register a component terva could never re-seal to.
+    fn secrets_decl(&self) -> Option<SecretsDecl> {
+        let s = self.secrets.as_ref()?;
+        if s.paths.is_empty() {
+            return None;
+        }
+        match s.recipient() {
+            Ok(Some(recipient)) if !recipient.is_empty() => Some(SecretsDecl {
+                recipient,
+                paths: s.paths.clone(),
+            }),
+            _ => None,
+        }
+    }
 }
 
 /// The negotiated session, fixed by `hello_ack`.
@@ -457,6 +488,7 @@ fn serve_loop(
         protocol_min: config.protocol_min,
         protocol_max: config.protocol_max,
         capabilities: config.capabilities.clone(),
+        secrets: config.secrets_decl(),
     }));
 
     let Some(session) = wait_hello_ack(events, config)? else {

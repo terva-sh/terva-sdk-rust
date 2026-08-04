@@ -10,7 +10,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 authors = ["Drew Short"]
@@ -20,5 +20,11 @@ repository = "https://github.com/terva-sh/terva-sdk-rust"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tracing = "0.1"
-terva-wire = { path = "crates/terva-wire", version = "0.1.0" }
-terva-connproto = { path = "crates/terva-connproto", version = "0.1.0" }
+# The at-rest sealing pair (connsdk SealedState): rage's age crate speaks the
+# same v1 stream format as the host's filippo.io/age, and the field encoding
+# wraps its binary output in std base64.
+age = "0.11"
+base64 = "0.22"
+terva-wire = { path = "crates/terva-wire", version = "0.2.0" }
+terva-env = { path = "crates/terva-env", version = "0.2.0" }
+terva-connproto = { path = "crates/terva-connproto", version = "0.2.0" }

@@ -27,10 +27,19 @@
 //!
 //! Grown by demand (the pattern set by terva-ext-index's extraction
 //! sketch): tools, standing context, cwd-following, min-protocol
-//! negotiation, and the protocol-5 **connector carrier** (an extension
-//! that is also a chat connector — see [`Extension::connector`] and the
-//! [`carrier`] module docs) are the current rows; commands, panels, and
-//! interceptors arrive with their first consumer.
+//! negotiation, the protocol-5 **connector carrier** (an extension that
+//! is also a chat connector — see [`Extension::connector`] and the
+//! [`carrier`] module docs), and the protocol-6 **runtime secrets**
+//! ([`Host::secret`] and friends — brokered by the host, so a credential
+//! your extension acquires never lands in `ext-data/` in the clear) are
+//! the current rows; commands, panels, and interceptors arrive with
+//! their first consumer.
+//!
+//! Handlers run on a dedicated dispatch worker (FIFO — calls stay
+//! serialized in arrival order), not on the run loop: the secret verbs
+//! BLOCK on a host reply, and that reply arrives through the loop the
+//! handler must therefore not be standing on. The loop remains the
+//! single writer; the worker only ever sends it events.
 //!
 //! # Protocol compatibility
 //!
@@ -39,7 +48,10 @@
 //! ≥ 2). The connector carrier activates only on hosts speaking ≥ 5 — on
 //! an older host the role lies dormant (no `chat_open` ever comes; the
 //! run loop logs this at handshake). The tunnel's inner protocol is
-//! whatever terva-connsdk range the [`ConnectorRole`] declares.
+//! whatever terva-connsdk range the [`ConnectorRole`] declares. The
+//! secret verbs need a host speaking **≥ 6**: against an older host they
+//! fail fast with a protocol error — declare `min_protocol(6)` if your
+//! extension cannot work without them.
 
 mod carrier;
 mod jail;
@@ -47,6 +59,7 @@ mod jail;
 pub use carrier::ConnectorRole;
 pub use jail::{Jail, JailError};
 
+use std::collections::HashMap;
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -55,14 +68,16 @@ use std::thread;
 use serde_json::value::RawValue;
 use terva_extproto::{
     ChatDownFromExt, ChatFrame, ContentBlock, ExtFrame, HelloFromExt, HostFrame, ParsedHostFrame,
-    RegisterContextFromExt, RegisterToolFromExt, SubscribeFromExt, ToolCallFromHost,
-    ToolResultFromExt, EVENT_SESSION_START, MAX_FRAME_BYTES,
+    RegisterContextFromExt, RegisterToolFromExt, SecretDeleteFromExt, SecretGetFromExt,
+    SecretListFromExt, SecretSetFromExt, SubscribeFromExt, ToolCallFromHost, ToolResultFromExt,
+    EVENT_SESSION_START, MAX_FRAME_BYTES,
 };
 use terva_wire::FrameReader;
 
 /// What drives one turn of the run loop: a host frame from the reader
-/// thread, or an engine-side event from a live chat session. Everything
-/// funnels into one channel so the loop stays the single writer.
+/// thread, an engine-side event from a live chat session, or a
+/// dispatch-worker event. Everything funnels into one channel so the loop
+/// stays the single writer.
 pub(crate) enum LoopEvent {
     Frame(Vec<u8>),
     Eof,
@@ -78,6 +93,82 @@ pub(crate) enum LoopEvent {
         id: String,
         error: String,
     },
+    /// The dispatch worker finished a tool call; the loop writes its
+    /// result (the worker never touches the wire).
+    ToolDone {
+        id: String,
+        result: ToolResult,
+    },
+    /// A handler wants a blocking ext→host request on the wire (the
+    /// protocol-6 secret verbs). The loop writes `frame` and routes the
+    /// host's reply — matched by `id` — back through `reply`. Boxed:
+    /// `ExtFrame`'s largest variants would otherwise dominate every
+    /// event this channel carries.
+    SecretRequest {
+        id: String,
+        frame: Box<ExtFrame>,
+        reply: mpsc::SyncSender<HostFrame>,
+    },
+}
+
+/// One unit of dispatch-worker work: a real call to run, or an answer
+/// already decided (a malformed call's error) that rides the same FIFO
+/// lane so results keep coming back in call order.
+enum Job {
+    Call(ToolCall, Host),
+    Answer(String, ToolResult),
+}
+
+/// Why the loop is waiting out its in-flight calls before exiting.
+enum Closing {
+    /// Orderly `shutdown`: results first, then `shutdown_ack`, then exit.
+    Shutdown,
+    /// The host closed the wire: results still get written (a scripted
+    /// host reads them after EOF), but nothing acks.
+    Eof,
+}
+
+/// Go's `defaultRequestTimeout`: how long a blocking ext→host request
+/// waits before reporting the host unresponsive.
+const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The ext→host request side of the protocol-6 secret verbs — cloned into
+/// each dispatch's [`Host`] snapshot. A request is WRITTEN by the run loop
+/// (the single-writer invariant is structural: the worker only ever sends
+/// an event) and the reply is routed back by id while the loop keeps
+/// pumping frames — which is exactly why handlers run on the dispatch
+/// worker rather than the loop thread: a handler blocking here must not
+/// block the thread that must deliver its reply.
+#[derive(Debug, Clone)]
+struct SecretBroker {
+    events: mpsc::Sender<LoopEvent>,
+    seq: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl SecretBroker {
+    fn request(&self, build: impl FnOnce(String) -> ExtFrame) -> io::Result<HostFrame> {
+        let id = format!(
+            "req-{}",
+            self.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+        );
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        self.events
+            .send(LoopEvent::SecretRequest {
+                id: id.clone(),
+                frame: Box::new(build(id)),
+                reply: reply_tx,
+            })
+            .map_err(|_| io::Error::other("the extension run loop is gone"))?;
+        match reply_rx.recv_timeout(REQUEST_TIMEOUT) {
+            Ok(frame) => Ok(frame),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                Err(io::Error::other("timed out waiting for host reply"))
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Err(io::Error::other("the wire closed before the host replied"))
+            }
+        }
+    }
 }
 
 /// A tool's effect class (`core.Authority`) — the richer successor to the
@@ -227,13 +318,18 @@ impl ToolResult {
 /// Host-provided identity and locations, captured from the handshake.
 /// `cwd` refreshes on every `session_start` (e.g. after `/cd`);
 /// `data_dir`/`extension_dir` are fixed for the process lifetime.
-#[derive(Debug, Default)]
+///
+/// A handler receives a SNAPSHOT taken when its call was dispatched: a
+/// `session_start` that lands mid-call updates the loop's copy, not the
+/// one already in the handler's hands.
+#[derive(Debug, Clone, Default)]
 pub struct Host {
     cwd: Option<PathBuf>,
     data_dir: Option<PathBuf>,
     extension_dir: Option<PathBuf>,
     protocol_version: i64,
     host_version: String,
+    secrets: Option<SecretBroker>,
 }
 
 impl Host {
@@ -298,6 +394,102 @@ impl Host {
         };
         self.jail().resolve(&resolved)
     }
+
+    // --- Secrets the extension acquires at RUNTIME (protocol 6) ---
+    //
+    // An OAuth token you negotiated, a key a user pasted into your own UI:
+    // before protocol 6 the only place for it was your `ext-data/`
+    // directory, in the clear, where a model reading files finds it. The
+    // host brokers these instead — they live in terva's own scoped store,
+    // sealed with terva's key. Your extension gets no key of its own,
+    // deliberately: it never runs when terva does not, and brokered
+    // storage means a key rotation reaches your secrets even while your
+    // extension is stopped.
+    //
+    // Scoping is HOST-enforced: the frames carry no scope and the driver
+    // substitutes your manifest name. One extension cannot read another's.
+    //
+    // These BLOCK on a host reply (up to 30 s). Declare
+    // [`Extension::min_protocol`]\(6\) if your extension needs them —
+    // against an older host they fail fast with a protocol error rather
+    // than hanging. NOT for config secrets: those already arrive opened.
+
+    fn secret_broker(&self) -> io::Result<&SecretBroker> {
+        let broker = self.secrets.as_ref().ok_or_else(|| {
+            io::Error::other("secrets are only available inside a running extension")
+        })?;
+        if self.protocol_version < 6 {
+            return Err(io::Error::other(format!(
+                "host speaks extension protocol {} but the secret verbs need 6 — \
+                 declare min_protocol(6) if your extension requires them",
+                self.protocol_version
+            )));
+        }
+        Ok(broker)
+    }
+
+    /// Store one secret under this extension's own scope. An empty value
+    /// deletes, so a caller clearing a credential need not pick a verb.
+    pub fn set_secret(&self, key: impl Into<String>, value: impl Into<String>) -> io::Result<()> {
+        let (key, value) = (key.into(), value.into());
+        let reply = self
+            .secret_broker()?
+            .request(move |id| ExtFrame::SecretSet(SecretSetFromExt { id, key, value }))?;
+        ack_reply(reply)
+    }
+
+    /// Read back one secret this extension stored. `Ok(None)` means
+    /// nothing is stored under `key` — distinct from a stored empty
+    /// value, so "never configured" and "explicitly cleared" stay
+    /// tellable apart.
+    pub fn secret(&self, key: impl Into<String>) -> io::Result<Option<String>> {
+        let key = key.into();
+        let reply = self
+            .secret_broker()?
+            .request(move |id| ExtFrame::SecretGet(SecretGetFromExt { id, key }))?;
+        match reply {
+            HostFrame::SecretValue(v) if !v.error.is_empty() => Err(io::Error::other(v.error)),
+            HostFrame::SecretValue(v) if v.found => Ok(Some(v.value)),
+            HostFrame::SecretValue(_) => Ok(None),
+            other => Err(unexpected_reply(other)),
+        }
+    }
+
+    /// Forget one secret. Missing is not an error.
+    pub fn delete_secret(&self, key: impl Into<String>) -> io::Result<()> {
+        let key = key.into();
+        let reply = self
+            .secret_broker()?
+            .request(move |id| ExtFrame::SecretDelete(SecretDeleteFromExt { id, key }))?;
+        ack_reply(reply)
+    }
+
+    /// This extension's stored key NAMES — never values.
+    pub fn secret_keys(&self) -> io::Result<Vec<String>> {
+        let reply = self
+            .secret_broker()?
+            .request(|id| ExtFrame::SecretList(SecretListFromExt { id }))?;
+        match reply {
+            HostFrame::SecretKeys(k) if !k.error.is_empty() => Err(io::Error::other(k.error)),
+            HostFrame::SecretKeys(k) => Ok(k.keys),
+            other => Err(unexpected_reply(other)),
+        }
+    }
+}
+
+fn ack_reply(reply: HostFrame) -> io::Result<()> {
+    match reply {
+        HostFrame::SecretAck(a) if a.error.is_empty() => Ok(()),
+        HostFrame::SecretAck(a) => Err(io::Error::other(a.error)),
+        other => Err(unexpected_reply(other)),
+    }
+}
+
+fn unexpected_reply(frame: HostFrame) -> io::Error {
+    io::Error::other(format!(
+        "host answered with an unexpected {} frame",
+        frame.type_name()
+    ))
 }
 
 /// Read a file, bounded: `Ok(None)` means it exceeds `max` bytes — the
@@ -492,7 +684,8 @@ impl Extension {
         emit(&self.name, &mut output, &ExtFrame::Ready)?;
 
         // --- Run loop: one event channel, fed by the stdin reader
-        // thread and, when a chat session is live, by its engine.
+        // thread, the dispatch worker, and, when a chat session is live,
+        // its engine.
         let (events_tx, events) = mpsc::channel::<LoopEvent>();
         {
             // Deliberately detached: it sits in a blocking read we
@@ -520,8 +713,50 @@ impl Extension {
             });
         }
 
-        let mut host = Host::default();
+        // --- Dispatch worker: tool handlers run here, off the loop
+        // thread, so a handler that BLOCKS on a host reply (the secret
+        // verbs) never deadlocks the loop that must route that reply.
+        // One worker, FIFO: calls stay serialized in arrival order, the
+        // same ordering the old on-loop dispatch gave — and immediate
+        // answers (a malformed call's error) ride the same lane, so
+        // results still come back in call order. Panic isolation rides
+        // along (catch_unwind per call).
+        let (work_tx, work_rx) = mpsc::channel::<Job>();
+        {
+            let events_tx = events_tx.clone();
+            let mut tools = std::mem::take(&mut self.tools);
+            thread::spawn(move || {
+                while let Ok(job) = work_rx.recv() {
+                    let (id, result) = match job {
+                        Job::Call(call, host) => {
+                            let result = run_tool(&mut tools, &call, &host);
+                            (call.id, result)
+                        }
+                        Job::Answer(id, result) => (id, result),
+                    };
+                    if events_tx.send(LoopEvent::ToolDone { id, result }).is_err() {
+                        return; // run loop gone
+                    }
+                }
+            });
+        }
+
+        let mut host = Host {
+            secrets: Some(SecretBroker {
+                events: events_tx.clone(),
+                seq: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            }),
+            ..Host::default()
+        };
         let mut chat: Option<carrier::ChatEngine> = None;
+        // Blocking ext→host requests awaiting their reply, by request id.
+        let mut pending: HashMap<String, mpsc::SyncSender<HostFrame>> = HashMap::new();
+        // Tool calls handed to the worker whose results have not been
+        // written yet — shutdown AND host EOF drain them, so every
+        // tool_call the host sent still gets its result (before
+        // shutdown_ack in the orderly case).
+        let mut in_flight: usize = 0;
+        let mut closing: Option<Closing> = None;
         loop {
             let event = events
                 .recv()
@@ -534,6 +769,14 @@ impl Extension {
                     // matching the Go SDK's non-joining teardown).
                     if let Some(mut engine) = chat.take() {
                         engine.stop();
+                    }
+                    // No reply is ever coming: dropping the repliers
+                    // fails a blocked handler's request immediately
+                    // instead of letting it wait out its 30 s.
+                    pending.clear();
+                    if in_flight > 0 {
+                        closing = Some(Closing::Eof);
+                        continue;
                     }
                     return Ok(());
                 }
@@ -574,6 +817,35 @@ impl Extension {
                     )?;
                     continue;
                 }
+                LoopEvent::ToolDone { id, result } => {
+                    answer(&self.name, &mut output, id, result)?;
+                    in_flight -= 1;
+                    if in_flight == 0 {
+                        // The drain completes: every dispatched call has
+                        // answered.
+                        match closing {
+                            Some(Closing::Shutdown) => {
+                                if let Some(mut engine) = chat.take() {
+                                    engine.stop();
+                                }
+                                emit(&self.name, &mut output, &ExtFrame::ShutdownAck)?;
+                                return Ok(());
+                            }
+                            Some(Closing::Eof) => return Ok(()),
+                            None => {}
+                        }
+                    }
+                    continue;
+                }
+                LoopEvent::SecretRequest { id, frame, reply } => {
+                    // The loop is the single writer; the worker's request
+                    // goes on the wire here, and the reply routes back by
+                    // id. A failed write is fatal (dead wire) — pending
+                    // repliers are dropped, unblocking their waiters.
+                    pending.insert(id, reply);
+                    emit(&self.name, &mut output, &frame)?;
+                    continue;
+                }
             };
             let parsed = match HostFrame::parse(&line) {
                 Ok(parsed) => parsed,
@@ -594,14 +866,21 @@ impl Extension {
                         self.name, env.frame_type
                     );
                     // A malformed tool_call still deserves an answer — the
-                    // host is waiting on this id.
+                    // host is waiting on this id. Through the worker's
+                    // FIFO lane, so its error keeps call order with the
+                    // real dispatches around it.
                     if env.frame_type == "tool_call" && !env.id.is_empty() {
-                        answer(
-                            &self.name,
-                            &mut output,
-                            env.id,
-                            ToolResult::error(format!("malformed tool_call: {err}")),
-                        )?;
+                        let error = ToolResult::error(format!("malformed tool_call: {err}"));
+                        if work_tx.send(Job::Answer(env.id.clone(), error)).is_ok() {
+                            in_flight += 1;
+                        } else {
+                            answer(
+                                &self.name,
+                                &mut output,
+                                env.id,
+                                ToolResult::error(format!("malformed tool_call: {err}")),
+                            )?;
+                        }
                     }
                     continue;
                 }
@@ -650,8 +929,47 @@ impl Extension {
                 }
                 HostFrame::ToolCall(call) => {
                     let call = ToolCall::from_frame(call);
-                    let result = self.dispatch(&call, &host);
-                    answer(&self.name, &mut output, call.id.clone(), result)?;
+                    let id = call.id.clone();
+                    // Snapshot semantics: the handler sees the host state
+                    // as of dispatch; a mid-call session_start updates
+                    // only the loop's copy.
+                    if work_tx.send(Job::Call(call, host.clone())).is_ok() {
+                        in_flight += 1;
+                    } else {
+                        // Unreachable while the worker lives (panics are
+                        // caught per call) — but the host is waiting on
+                        // this id, so answer rather than starve it.
+                        answer(
+                            &self.name,
+                            &mut output,
+                            id,
+                            ToolResult::error("the tool dispatcher is gone"),
+                        )?;
+                    }
+                }
+                HostFrame::SecretValue(reply) => {
+                    route_reply(
+                        &self.name,
+                        &mut pending,
+                        reply.id.clone(),
+                        HostFrame::SecretValue(reply),
+                    );
+                }
+                HostFrame::SecretAck(reply) => {
+                    route_reply(
+                        &self.name,
+                        &mut pending,
+                        reply.id.clone(),
+                        HostFrame::SecretAck(reply),
+                    );
+                }
+                HostFrame::SecretKeys(reply) => {
+                    route_reply(
+                        &self.name,
+                        &mut pending,
+                        reply.id.clone(),
+                        HostFrame::SecretKeys(reply),
+                    );
                 }
                 HostFrame::ChatOpen(open) => {
                     // Last-open-wins: displace any stale session first.
@@ -718,6 +1036,13 @@ impl Extension {
                     }
                 }
                 HostFrame::Shutdown => {
+                    if in_flight > 0 {
+                        // Drain: every tool_call the host sent still gets
+                        // its result before shutdown_ack (the last
+                        // ToolDone performs the ack and exit).
+                        closing = Some(Closing::Shutdown);
+                        continue;
+                    }
                     if let Some(mut engine) = chat.take() {
                         engine.stop();
                     }
@@ -734,22 +1059,42 @@ impl Extension {
             }
         }
     }
+}
 
-    /// Run one tool call. One bad invocation must not take the extension
-    /// out for the rest of the session: a panicking handler answers an
-    /// error result (the default panic hook has already put the details
-    /// on stderr, which the host captures to the extension log).
-    fn dispatch(&mut self, call: &ToolCall, host: &Host) -> ToolResult {
-        let Some((_, handler)) = self.tools.iter_mut().find(|(t, _)| t.name == call.name) else {
-            return ToolResult::error(format!("unknown tool {:?}", call.name));
-        };
-        let run = std::panic::AssertUnwindSafe(move || handler(call, host));
-        std::panic::catch_unwind(run).unwrap_or_else(|_| {
-            ToolResult::error(format!(
-                "internal error in tool {:?} (see the extension log); the tool is still running",
-                call.name
-            ))
-        })
+/// Run one tool call (on the dispatch worker). One bad invocation must not
+/// take the extension out for the rest of the session: a panicking handler
+/// answers an error result (the default panic hook has already put the
+/// details on stderr, which the host captures to the extension log).
+fn run_tool(tools: &mut [(Tool, Handler)], call: &ToolCall, host: &Host) -> ToolResult {
+    let Some((_, handler)) = tools.iter_mut().find(|(t, _)| t.name == call.name) else {
+        return ToolResult::error(format!("unknown tool {:?}", call.name));
+    };
+    let run = std::panic::AssertUnwindSafe(move || handler(call, host));
+    std::panic::catch_unwind(run).unwrap_or_else(|_| {
+        ToolResult::error(format!(
+            "internal error in tool {:?} (see the extension log); the tool is still running",
+            call.name
+        ))
+    })
+}
+
+/// Deliver a host reply to the request waiting on its id. A reply nothing
+/// waits for is stale (the waiter timed out) — logged, never fatal.
+fn route_reply(
+    name: &str,
+    pending: &mut HashMap<String, mpsc::SyncSender<HostFrame>>,
+    id: String,
+    frame: HostFrame,
+) {
+    match pending.remove(&id) {
+        // A dropped receiver means the waiter gave up; both are fine.
+        Some(reply) => {
+            let _ = reply.send(frame);
+        }
+        None => eprintln!(
+            "[{name}] dropping {} reply for unknown request {id:?}",
+            frame.type_name()
+        ),
     }
 }
 
