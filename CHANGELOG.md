@@ -9,6 +9,30 @@ changed, and what it means for code already written against the previous
 one. It is deliberately self-contained: the internal phase plan is not
 part of the published tree, so nothing here points at it.
 
+## 0.3.2 — extproto conformance reads terva's published corpus (2026-08-04)
+
+- **`terva-extproto` now drives its conformance suite from terva's
+  published `golden.jsonl`** (terva `1d922ae1`), vendored into
+  `tests/testdata/`, the same model 0.3.1 applied to connproto. The
+  extension fixture reports a **direction** per frame — `ext_to_host`,
+  `host_to_ext`, or `both` for the `chat` tunnel envelope each side
+  emits — so this crate reads the classification instead of hardcoding
+  it.
+  - **89 cases over all 49 frame types**, against the 41-case sample the
+    old hand-mirror was copied from. The protocol-6 secret verbs and the
+    entire widget vocabulary previously had no coverage at all.
+- **Fixed: whole floats now serialize the way Go does.** A meter widget
+  with `value: 3.0` emitted `"value":3.0`; terva emits `"value":3`. Both
+  are the same JSON number and every decoder reads either, so nothing
+  was broken on the wire — but an SDK whose frames differ from the
+  host's own is a difference someone eventually has to explain. The old
+  suite could not have caught it: it had no widget cases.
+- **The ext→host payload structs gained `Deserialize`.** Additive, and
+  what lets the suite round-trip a published frame through this crate's
+  types rather than hand-constructing 54 values. Useful in its own right
+  for anything reading an extension's output — a test harness, or a Rust
+  host.
+
 ## 0.3.1 — connproto conformance reads terva's published corpus (2026-08-04)
 
 Test-only; no API or wire change.

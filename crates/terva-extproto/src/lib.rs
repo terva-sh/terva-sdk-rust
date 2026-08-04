@@ -104,6 +104,29 @@ fn is_zero_f64(f: &f64) -> bool {
     *f == 0.0
 }
 
+/// Serialize a float the way Go's `encoding/json` does: a whole value
+/// prints without a fractional part (`3`, not serde's `3.0`).
+///
+/// Both are the same JSON number and every decoder on both sides reads
+/// either, so this never matters to a reader. It matters because these
+/// bytes are held against terva's own: a meter widget from this SDK
+/// should be byte-identical to one from the Go SDK, and "identical
+/// except ours says 3.0" is a difference someone eventually has to
+/// explain. Found by the published golden corpus — the hand-mirrored
+/// table this crate used to carry had no widget cases at all, so it
+/// could not have caught it.
+///
+/// Values too large for `i64`, and non-finite ones, fall through to
+/// serde's float formatting; Go's exponent form differs there, but no
+/// wire field is plausibly in that range.
+fn serialize_go_float<S: serde::Serializer>(f: &f64, s: S) -> Result<S::Ok, S::Error> {
+    if f.is_finite() && f.fract() == 0.0 && *f >= i64::MIN as f64 && *f <= i64::MAX as f64 {
+        s.serialize_i64(*f as i64)
+    } else {
+        s.serialize_f64(*f)
+    }
+}
+
 /// Go marshals a nil slice/map as `null`, and Go's decoder treats `null`
 /// as a no-op; serde would reject it — so every collection field decodes
 /// `null` as empty instead of failing the whole frame.
@@ -157,7 +180,8 @@ impl ContentBlock {
 
 /// An interactive panel: `Lines` is the text-frontend fallback, `Widgets`
 /// the optional rich tree.
-#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct PanelSpec {
     pub id: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -173,7 +197,8 @@ pub struct PanelSpec {
 /// One node of the generic widget tree. `widget_type` discriminates
 /// (heading|text|meter|keyvalue|table|list|group|note|action|divider);
 /// the other fields are per-type.
-#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct Widget {
     #[serde(rename = "type")]
     pub widget_type: String,
@@ -186,9 +211,15 @@ pub struct Widget {
     pub level: i64,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub label: String,
-    #[serde(skip_serializing_if = "is_zero_f64")]
+    #[serde(
+        skip_serializing_if = "is_zero_f64",
+        serialize_with = "serialize_go_float"
+    )]
     pub value: f64,
-    #[serde(skip_serializing_if = "is_zero_f64")]
+    #[serde(
+        skip_serializing_if = "is_zero_f64",
+        serialize_with = "serialize_go_float"
+    )]
     pub max: f64,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub unit: String,
@@ -207,7 +238,8 @@ pub struct Widget {
 }
 
 /// One row of a keyvalue widget.
-#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct WidgetKV {
     pub key: String,
     pub value: String,
@@ -218,7 +250,8 @@ pub struct WidgetKV {
 }
 
 /// One entry of a list widget; `action_id` makes it a button.
-#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct WidgetItem {
     pub text: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -265,7 +298,8 @@ pub struct ChatFrame {
 // Extension → host frames
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct HelloFromExt {
     pub name: String,
     pub version: String,
@@ -279,39 +313,42 @@ pub struct HelloFromExt {
 
 /// Pre-hello progress from a launcher still building the real process;
 /// each one restarts the host's hello deadline.
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct BootstrapFromExt {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub message: String,
 }
 
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct RegisterCommandFromExt {
     pub name: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub description: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RegisterToolFromExt {
     pub name: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
     /// JSON Schema for the tool's args, passed through byte-exact.
     pub schema: Box<RawValue>,
     /// The tool has no side effects (the MCP readOnlyHint analog).
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub read_only: bool,
     /// Effect class (local-read / workspace-mutation / process-execution /
     /// network-read / external-mutation); empty falls back to `read_only`.
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub authority: String,
     /// Keep this tool advertised every turn even under lazy visibility.
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub essential: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct SubscribeFromExt {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<String>,
@@ -319,7 +356,8 @@ pub struct SubscribeFromExt {
     pub intercept: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct EventInterceptResponseFromExt {
     pub id: String,
     #[serde(skip_serializing_if = "is_false")]
@@ -332,7 +370,8 @@ pub struct EventInterceptResponseFromExt {
     pub replace_text: String,
 }
 
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct ToolResultFromExt {
     pub id: String,
     pub content: Vec<ContentBlock>,
@@ -340,7 +379,8 @@ pub struct ToolResultFromExt {
     pub is_error: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct CommandResponseFromExt {
     pub id: String,
     pub action: String,
@@ -358,18 +398,19 @@ pub struct CommandResponseFromExt {
 
 /// Ask the host to run one of ITS tools under its own permission gate —
 /// the reverse of `tool_call` (protocol 3).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HostToolCallFromExt {
     pub id: String,
     pub name: String,
     pub args: Box<RawValue>,
     /// Run without surfacing a model-visible result.
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub silent: bool,
 }
 
 /// Ask for the active project's past sessions (protocol 3, read-only).
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct ListSessionsFromExt {
     pub id: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -377,7 +418,8 @@ pub struct ListSessionsFromExt {
 }
 
 /// Ask for one session's transcript by id (protocol 3, read-only).
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct ReadSessionFromExt {
     pub id: String,
     pub session_id: String,
@@ -387,7 +429,8 @@ pub struct ReadSessionFromExt {
 /// The frame carries no scope: the host substitutes the extension's
 /// manifest name, so there is nothing here to forge. An empty value
 /// deletes, so a caller clearing a credential need not pick a verb.
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct SecretSetFromExt {
     pub id: String,
     pub key: String,
@@ -399,32 +442,37 @@ pub struct SecretSetFromExt {
 /// Deliberately NOT a way to read config secrets: those already arrive
 /// opened, through `hello_ack` and `config_update`, and a third path to
 /// one value is how they drift.
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct SecretGetFromExt {
     pub id: String,
     pub key: String,
 }
 
 /// Forget one secret (protocol 6). Missing is not an error.
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct SecretDeleteFromExt {
     pub id: String,
     pub key: String,
 }
 
 /// Ask for the extension's own key NAMES (protocol 6) — never values.
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct SecretListFromExt {
     pub id: String,
 }
 
 /// Spontaneous panel open, uncoupled from any command invocation.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct OpenPanelFromExt {
     pub panel: PanelSpec,
 }
 
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct PanelRenderFromExt {
     pub panel_id: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -437,12 +485,14 @@ pub struct PanelRenderFromExt {
     pub widgets: Vec<Widget>,
 }
 
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct PanelCloseFromExt {
     pub panel_id: String,
 }
 
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct NotifyFromExt {
     pub level: String,
     pub message: String,
@@ -450,40 +500,46 @@ pub struct NotifyFromExt {
 
 /// Invoke a slash command in the host's TUI as if the user typed it.
 /// `text` must start with '/'. Reserved for internal/opt-in extensions.
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct SubmitSlashFromExt {
     pub text: String,
 }
 
 /// Queue a plain model prompt in the interactive host.
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct SubmitFromExt {
     pub text: String,
 }
 
 /// Static system-prompt guidance, sent during the register phase.
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct RegisterContextFromExt {
     pub text: String,
 }
 
 /// `register_context` you can send mid-session (protocol 3): replaces
 /// the extension's static block; empty text clears it.
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct RefreshContextFromExt {
     pub text: String,
 }
 
 /// Wholesale snapshot of THIS extension's tools to hide for the session
 /// (protocol 4). `all` hides everything; an empty list restores.
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct SetWithdrawnToolsFromExt {
     pub tools: Vec<String>,
     pub all: bool,
 }
 
 /// Set (or replace, by id) a dynamic per-turn context card.
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct ContextCardFromExt {
     pub id: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -496,13 +552,15 @@ pub struct ContextCardFromExt {
     pub blocking: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct ContextCardClearFromExt {
     pub id: String,
 }
 
 /// Set (or replace, by id) a status-bar segment; empty text clears it.
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct StatusSegmentFromExt {
     pub id: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -512,7 +570,8 @@ pub struct StatusSegmentFromExt {
 /// End the chat-tunnel session from the extension side (protocol 5).
 /// With `error` set, the connector engine died and the host ends the
 /// chat consumer with that reason; without, it confirms `chat_close`.
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct ChatDownFromExt {
     pub id: String,
     #[serde(skip_serializing_if = "String::is_empty")]

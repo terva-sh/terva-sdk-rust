@@ -579,9 +579,12 @@ impl Extension {
         self
     }
 
-    /// Register a tool with its handler. Handlers run synchronously on
-    /// the run loop; a panicking handler answers an error result and the
-    /// loop keeps serving.
+    /// Register a tool with its handler. Handlers run on the dispatch
+    /// worker — FIFO, so calls stay serialized in arrival order — and
+    /// NOT on the run loop: a handler may block on a host reply (the
+    /// protocol-6 secret verbs) without standing on the thread that
+    /// must route that reply. A panicking handler answers an error
+    /// result and the loop keeps serving.
     pub fn tool(
         mut self,
         tool: Tool,

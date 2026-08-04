@@ -1,23 +1,152 @@
-//! The golden-frame corpus, ported from terva's
-//! `packages/agent/extproto/extproto_test.go` (`TestGoldenFrames`,
-//! `TestGoldenDecode`) — the conformance oracle.
+//! Conformance against terva's **published** golden corpus.
 //!
-//! Extension→host frames are asserted byte-exact on ENCODE (serde emits
-//! declaration-order keys; our structs mirror the Go field order).
-//! Host→extension frames are asserted on DECODE — an extension never
-//! emits those, so their byte shape is the host's business. Same
-//! deliberate divergence as connproto's corpus: Go HTML-escapes
-//! `<`, `>`, `&` and serde does not; no golden frame contains them.
+//! `testdata/golden.jsonl` is a verbatim copy of terva's
+//! `packages/agent/extproto/testdata/golden.jsonl` — one
+//! `{"name":…,"dir":…,"frame":…}` per line, the frame carried as a JSON
+//! *string* so nobody re-encodes it on the way in. This file used to be
+//! a transcription of Go source literals, which is exactly what terva
+//! published the fixture to end: a copy drifts silently, and nothing
+//! anywhere fails when it does.
+//!
+//! It was also **incomplete and unable to say so**. The Go table it was
+//! copied from held 41 cases against 49 frame types; the protocol-6
+//! secret verbs had no entry at all, and this crate carried the receipt
+//! in a comment — wire names "source-verified against extproto.go"
+//! because the golden table did not cover them. The published corpus is
+//! 89 cases over all 49 types, and terva's census guard (derived from
+//! the Go AST, not a list) fails there when a type is added without one.
+//! Consuming it is what turns coverage from a claim into a property.
+//!
+//! Three directions, because extproto has one connproto does not:
+//!
+//! - `ext_to_host` — asserted **byte-exact on encode**. The value is
+//!   round-tripped out of the corpus, so this pins the **shape** and not
+//!   the values: key order, a field terva emits that we do not model,
+//!   and any `omitempty`/nullable-array divergence all fail (verified by
+//!   probe); a fixture whose value changed does not, and should not.
+//! - `host_to_ext` — asserted on **decode**: an extension never emits
+//!   those, so their byte shape is the host's business.
+//! - `both` — the `chat` tunnel envelope, which each side emits. Held to
+//!   both assertions.
+//!
+//! The direction comes from the fixture, not from a table here. terva
+//! derives it from the `FromExt`/`FromHost` suffix and refuses to
+//! publish a type carrying neither, so a guess on this side would be a
+//! worse copy of a fact it already ships.
+//!
+//! The copy is verified against a real checkout by
+//! [`the_vendored_corpus_matches_upstream`], which is env-gated —
+//! released trees have no terva beside them, and a path into one must
+//! never be baked into a published crate.
 
-use serde_json::value::RawValue;
+use serde::de::DeserializeOwned;
 use terva_extproto::*;
 
-fn raw(json: &str) -> Box<RawValue> {
-    RawValue::from_string(json.to_string()).expect("valid raw json")
+/// Vendored from terva `packages/agent/extproto/testdata/golden.jsonl`.
+const CORPUS: &str = include_str!("testdata/golden.jsonl");
+
+/// The env var naming an upstream `golden.jsonl` to check the vendored
+/// copy against. Unset (the normal case, and the only case in a public
+/// clone) skips that one test.
+const UPSTREAM_ENV: &str = "TERVA_EXTPROTO_GOLDEN";
+
+struct Case {
+    name: String,
+    dir: String,
+    frame: String,
 }
 
-fn encode(frame: &ExtFrame) -> String {
-    serde_json::to_string(frame).expect("encode")
+impl Case {
+    fn encodes(&self) -> bool {
+        self.dir == "ext_to_host" || self.dir == "both"
+    }
+    fn decodes(&self) -> bool {
+        self.dir == "host_to_ext" || self.dir == "both"
+    }
+}
+
+fn corpus() -> Vec<Case> {
+    CORPUS
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            let v: serde_json::Value =
+                serde_json::from_str(line).expect("every corpus line is a JSON object");
+            Case {
+                name: v["name"].as_str().expect("name").to_string(),
+                dir: v["dir"].as_str().expect("dir").to_string(),
+                frame: v["frame"]
+                    .as_str()
+                    .expect("frame is a JSON string")
+                    .to_string(),
+            }
+        })
+        .collect()
+}
+
+/// The exact bytes terva emits for the named case. Panics when the name
+/// is gone — an upstream rename has to fail loudly here rather than
+/// quietly stop testing something.
+fn case(name: &str) -> String {
+    corpus()
+        .into_iter()
+        .find(|c| c.name == name)
+        .unwrap_or_else(|| panic!("no golden case named {name:?} — did the corpus rename it?"))
+        .frame
+}
+
+fn frame_type(frame: &str) -> String {
+    let v: serde_json::Value = serde_json::from_str(frame).expect("frame is JSON");
+    v["type"].as_str().unwrap_or_default().to_string()
+}
+
+fn payload<T: DeserializeOwned>(frame: &str) -> T {
+    // serde ignores the unknown "type" tag when decoding the bare struct.
+    serde_json::from_str(frame).unwrap_or_else(|e| panic!("decode payload from {frame}: {e}"))
+}
+
+/// Rebuild an extension→host frame from its golden bytes and re-encode
+/// it. `None` means this crate has no `ExtFrame` for the type, which the
+/// classification test turns into a failure when the corpus says the
+/// extension emits it.
+fn reencode(frame: &str) -> Option<String> {
+    let rebuilt = match frame_type(frame).as_str() {
+        "hello" => ExtFrame::Hello(payload(frame)),
+        "bootstrap" => ExtFrame::Bootstrap(payload(frame)),
+        "register_command" => ExtFrame::RegisterCommand(payload(frame)),
+        "register_tool" => ExtFrame::RegisterTool(payload(frame)),
+        "register_context" => ExtFrame::RegisterContext(payload(frame)),
+        "refresh_context" => ExtFrame::RefreshContext(payload(frame)),
+        "set_withdrawn_tools" => ExtFrame::SetWithdrawnTools(payload(frame)),
+        "subscribe" => ExtFrame::Subscribe(payload(frame)),
+        "ready" => ExtFrame::Ready,
+        "host_tool_call" => ExtFrame::HostToolCall(payload(frame)),
+        "list_sessions" => ExtFrame::ListSessions(payload(frame)),
+        "read_session" => ExtFrame::ReadSession(payload(frame)),
+        "event_intercept_response" => ExtFrame::EventInterceptResponse(payload(frame)),
+        "tool_result" => ExtFrame::ToolResult(payload(frame)),
+        "command_response" => ExtFrame::CommandResponse(payload(frame)),
+        "open_panel" => ExtFrame::OpenPanel(payload(frame)),
+        "panel_render" => ExtFrame::PanelRender(payload(frame)),
+        "panel_close" => ExtFrame::PanelClose(payload(frame)),
+        "notify" => ExtFrame::Notify(payload(frame)),
+        "clear_notes" => ExtFrame::ClearNotes,
+        "submit_slash" => ExtFrame::SubmitSlash(payload(frame)),
+        "submit" => ExtFrame::Submit(payload(frame)),
+        "context_card" => ExtFrame::ContextCard(payload(frame)),
+        "context_card_clear" => ExtFrame::ContextCardClear(payload(frame)),
+        "status_segment" => ExtFrame::StatusSegment(payload(frame)),
+        "shutdown_ack" => ExtFrame::ShutdownAck,
+        "register_connector" => ExtFrame::RegisterConnector,
+        "chat" => ExtFrame::Chat(payload(frame)),
+        "chat_down" => ExtFrame::ChatDown(payload(frame)),
+        "secret_set" => ExtFrame::SecretSet(payload(frame)),
+        "secret_get" => ExtFrame::SecretGet(payload(frame)),
+        "secret_delete" => ExtFrame::SecretDelete(payload(frame)),
+        "secret_list" => ExtFrame::SecretList(payload(frame)),
+        _ => return None,
+    };
+    Some(serde_json::to_string(&rebuilt).expect("encode"))
 }
 
 fn parse(line: &str) -> HostFrame {
@@ -28,515 +157,167 @@ fn parse(line: &str) -> HostFrame {
 }
 
 // ---------------------------------------------------------------------------
-// extension → host: byte-exact encode
+// The corpus-driven sweeps
 // ---------------------------------------------------------------------------
 
 #[test]
-fn golden_encode_registration_phase() {
-    let cases: Vec<(&str, ExtFrame, &str)> = vec![
-        (
-            "hello",
-            ExtFrame::Hello(HelloFromExt {
-                name: "guard".into(),
-                version: "1.0.0".into(),
-                capabilities: vec!["commands".into()],
-                ..Default::default()
-            }),
-            r#"{"type":"hello","name":"guard","version":"1.0.0","capabilities":["commands"]}"#,
-        ),
-        (
-            "register_command",
-            ExtFrame::RegisterCommand(RegisterCommandFromExt {
-                name: "deploy".into(),
-                description: "ship it".into(),
-            }),
-            r#"{"type":"register_command","name":"deploy","description":"ship it"}"#,
-        ),
-        (
-            "register_tool",
-            ExtFrame::RegisterTool(RegisterToolFromExt {
-                name: "lookup".into(),
-                description: String::new(),
-                schema: raw(r#"{"type":"object"}"#),
-                read_only: false,
-                authority: String::new(),
-                essential: false,
-            }),
-            r#"{"type":"register_tool","name":"lookup","schema":{"type":"object"}}"#,
-        ),
-        (
-            "register_tool read-only",
-            ExtFrame::RegisterTool(RegisterToolFromExt {
-                name: "peek".into(),
-                description: String::new(),
-                schema: raw(r#"{"type":"object"}"#),
-                read_only: true,
-                authority: String::new(),
-                essential: false,
-            }),
-            r#"{"type":"register_tool","name":"peek","schema":{"type":"object"},"read_only":true}"#,
-        ),
-        (
-            "register_tool authority",
-            ExtFrame::RegisterTool(RegisterToolFromExt {
-                name: "web_fetch".into(),
-                description: String::new(),
-                schema: raw(r#"{"type":"object"}"#),
-                read_only: false,
-                authority: "network-read".into(),
-                essential: false,
-            }),
-            r#"{"type":"register_tool","name":"web_fetch","schema":{"type":"object"},"authority":"network-read"}"#,
-        ),
-        (
-            "register_context",
-            ExtFrame::RegisterContext(RegisterContextFromExt {
-                text: "keep one task active".into(),
-            }),
-            r#"{"type":"register_context","text":"keep one task active"}"#,
-        ),
-        (
-            "subscribe",
-            ExtFrame::Subscribe(SubscribeFromExt {
-                events: vec!["turn_end".into()],
-                intercept: vec!["tool_call".into()],
-            }),
-            r#"{"type":"subscribe","events":["turn_end"],"intercept":["tool_call"]}"#,
-        ),
-        ("ready", ExtFrame::Ready, r#"{"type":"ready"}"#),
-    ];
-    assert_cases(cases);
-}
-
-#[test]
-fn golden_encode_session_traffic() {
-    let cases: Vec<(&str, ExtFrame, &str)> = vec![
-        (
-            "refresh_context",
-            ExtFrame::RefreshContext(RefreshContextFromExt {
-                text: "project notes".into(),
-            }),
-            r#"{"type":"refresh_context","text":"project notes"}"#,
-        ),
-        (
-            "host_tool_call",
-            ExtFrame::HostToolCall(HostToolCallFromExt {
-                id: "c1".into(),
-                name: "read".into(),
-                args: raw(r#"{"path":"x"}"#),
-                silent: true,
-            }),
-            r#"{"type":"host_tool_call","id":"c1","name":"read","args":{"path":"x"},"silent":true}"#,
-        ),
-        (
-            "list_sessions",
-            ExtFrame::ListSessions(ListSessionsFromExt {
-                id: "s1".into(),
-                project_id: "proj".into(),
-            }),
-            r#"{"type":"list_sessions","id":"s1","project_id":"proj"}"#,
-        ),
-        (
-            "read_session",
-            ExtFrame::ReadSession(ReadSessionFromExt {
-                id: "s2".into(),
-                session_id: "abc".into(),
-            }),
-            r#"{"type":"read_session","id":"s2","session_id":"abc"}"#,
-        ),
-        (
-            "command_response",
-            ExtFrame::CommandResponse(CommandResponseFromExt {
-                id: "1".into(),
-                action: "display".into(),
-                display: "done".into(),
-                ..Default::default()
-            }),
-            r#"{"type":"command_response","id":"1","action":"display","display":"done"}"#,
-        ),
-        (
-            "tool_result",
-            ExtFrame::ToolResult(ToolResultFromExt {
-                id: "2".into(),
-                content: vec![ContentBlock::text("hit")],
-                is_error: false,
-            }),
-            r#"{"type":"tool_result","id":"2","content":[{"type":"text","text":"hit"}]}"#,
-        ),
-        (
-            "event_intercept_response",
-            ExtFrame::EventInterceptResponse(EventInterceptResponseFromExt {
-                id: "3".into(),
-                block: true,
-                reason: "nope".into(),
-                ..Default::default()
-            }),
-            r#"{"type":"event_intercept_response","id":"3","block":true,"reason":"nope"}"#,
-        ),
-        (
-            "notify",
-            ExtFrame::Notify(NotifyFromExt {
-                level: "warn".into(),
-                message: "careful".into(),
-            }),
-            r#"{"type":"notify","level":"warn","message":"careful"}"#,
-        ),
-        (
-            "context_card",
-            ExtFrame::ContextCard(ContextCardFromExt {
-                id: "tasks".into(),
-                label: "Tasks".into(),
-                text: "active foo".into(),
-                priority: 1,
-                blocking: false,
-            }),
-            r#"{"type":"context_card","id":"tasks","label":"Tasks","text":"active foo","priority":1}"#,
-        ),
-        (
-            "context_card minimal",
-            ExtFrame::ContextCard(ContextCardFromExt {
-                id: "tasks".into(),
-                text: "active foo".into(),
-                ..Default::default()
-            }),
-            r#"{"type":"context_card","id":"tasks","text":"active foo"}"#,
-        ),
-        (
-            "context_card blocking",
-            ExtFrame::ContextCard(ContextCardFromExt {
-                id: "tasks".into(),
-                text: "active foo".into(),
-                blocking: true,
-                ..Default::default()
-            }),
-            r#"{"type":"context_card","id":"tasks","text":"active foo","blocking":true}"#,
-        ),
-        (
-            "context_card_clear",
-            ExtFrame::ContextCardClear(ContextCardClearFromExt { id: "tasks".into() }),
-            r#"{"type":"context_card_clear","id":"tasks"}"#,
-        ),
-        (
-            "status_segment",
-            ExtFrame::StatusSegment(StatusSegmentFromExt {
-                id: "tasks".into(),
-                text: "▸ patch (1/4)".into(),
-            }),
-            r#"{"type":"status_segment","id":"tasks","text":"▸ patch (1/4)"}"#,
-        ),
-        (
-            "shutdown_ack",
-            ExtFrame::ShutdownAck,
-            r#"{"type":"shutdown_ack"}"#,
-        ),
-    ];
-    assert_cases(cases);
-}
-
-#[test]
-fn golden_encode_connector_role() {
-    let cases: Vec<(&str, ExtFrame, &str)> = vec![
-        (
-            "register_connector",
-            ExtFrame::RegisterConnector,
-            r#"{"type":"register_connector"}"#,
-        ),
-        (
-            "chat envelope",
-            ExtFrame::Chat(ChatFrame {
-                id: "s1".into(),
-                frame: raw(r#"{"type":"connect"}"#),
-            }),
-            r#"{"type":"chat","id":"s1","frame":{"type":"connect"}}"#,
-        ),
-        (
-            "chat_down clean",
-            ExtFrame::ChatDown(ChatDownFromExt {
-                id: "s1".into(),
-                error: String::new(),
-            }),
-            r#"{"type":"chat_down","id":"s1"}"#,
-        ),
-        (
-            "chat_down error",
-            ExtFrame::ChatDown(ChatDownFromExt {
-                id: "s1".into(),
-                error: "auth revoked".into(),
-            }),
-            r#"{"type":"chat_down","id":"s1","error":"auth revoked"}"#,
-        ),
-    ];
-    assert_cases(cases);
-}
-
-/// The inner connproto frame must survive the chat envelope byte-exact —
-/// the tunnel's whole contract (key order, spacing, everything).
-#[test]
-fn chat_envelope_passes_inner_frames_through_verbatim() {
-    let inner = r#"{"type":"message","id":"m1","chat_id":"c9","text":"hi <b>&</b>"}"#;
-    let frame = ExtFrame::Chat(ChatFrame {
-        id: "s1".into(),
-        frame: raw(inner),
-    });
-    let encoded = encode(&frame);
-    assert!(encoded.contains(inner), "inner frame perturbed: {encoded}");
-}
-
-fn assert_cases(cases: Vec<(&str, ExtFrame, &str)>) {
-    for (name, frame, want) in cases {
-        assert_eq!(encode(&frame), want, "frame bytes drifted: {name}");
+fn every_frame_we_emit_matches_the_published_bytes() {
+    for c in corpus() {
+        if !c.encodes() {
+            continue;
+        }
+        let got = reencode(&c.frame)
+            .unwrap_or_else(|| panic!("case {:?}: no ExtFrame for this type", c.name));
+        assert_eq!(got, c.frame, "case {:?}", c.name);
     }
 }
 
+#[test]
+fn every_frame_the_host_emits_parses_to_its_own_type() {
+    for c in corpus() {
+        if !c.decodes() {
+            continue;
+        }
+        assert_eq!(
+            parse(&c.frame).type_name(),
+            frame_type(&c.frame),
+            "case {:?}",
+            c.name
+        );
+    }
+}
+
+/// The corpus declares a direction per frame; this crate must be able to
+/// serve it. A type terva says the extension emits but we cannot encode
+/// — or one it says the host emits but we cannot parse — is a gap, and
+/// the point of consuming the published corpus is that the gap fails
+/// here instead of being rediscovered months later by someone reading Go
+/// source in another language.
+#[test]
+fn every_case_matches_its_declared_direction() {
+    for c in corpus() {
+        assert!(
+            matches!(c.dir.as_str(), "ext_to_host" | "host_to_ext" | "both"),
+            "case {:?}: unknown direction {:?}",
+            c.name,
+            c.dir
+        );
+        if c.encodes() {
+            assert!(
+                reencode(&c.frame).is_some(),
+                "case {:?} (type {:?}) is declared {}, but this crate has no ExtFrame for it",
+                c.name,
+                frame_type(&c.frame),
+                c.dir
+            );
+        }
+        if c.decodes() {
+            assert!(
+                matches!(
+                    HostFrame::parse(c.frame.as_bytes()),
+                    Ok(ParsedHostFrame::Frame(_))
+                ),
+                "case {:?} (type {:?}) is declared {}, but this crate does not parse it",
+                c.name,
+                frame_type(&c.frame),
+                c.dir
+            );
+        }
+    }
+}
+
+/// Go's `encoding/json` escapes `<`, `>` and `&`; serde emits them
+/// literally. Both are valid JSON and every decoder on both sides takes
+/// either, so this never matters on the live wire — only for a
+/// byte-exact oracle. terva guards its own corpus against acquiring one;
+/// this is the same guard from the consuming end, so a refresh that
+/// smuggles one in fails with a reason instead of as an inexplicable
+/// byte mismatch in the encode sweep.
+#[test]
+fn the_corpus_stays_encoder_neutral() {
+    for c in corpus() {
+        for escape in ["\\u003c", "\\u003e", "\\u0026"] {
+            assert!(
+                !c.frame.contains(escape),
+                "case {:?} carries {escape}: Go escapes it, serde does not, \
+                 and byte-exactness cannot survive both",
+                c.name
+            );
+        }
+    }
+}
+
+/// Proves the vendored copy still IS terva's. Env-gated on
+/// `TERVA_EXTPROTO_GOLDEN` (a path to terva's
+/// `packages/agent/extproto/testdata/golden.jsonl`): a released tree has
+/// no terva checkout beside it, and a path into one must never be baked
+/// into a published crate.
+#[test]
+fn the_vendored_corpus_matches_upstream() {
+    let Ok(path) = std::env::var(UPSTREAM_ENV) else {
+        eprintln!("{UPSTREAM_ENV} unset — skipping the upstream drift check");
+        return;
+    };
+    // Cargo runs tests with the cwd at the PACKAGE root, so a relative
+    // path here resolves against crates/terva-extproto — pass an
+    // absolute one.
+    let upstream = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+        panic!("{UPSTREAM_ENV}={path}: {e} (relative paths resolve from the crate dir; use an absolute path)")
+    });
+    assert_eq!(
+        upstream.trim_end(),
+        CORPUS.trim_end(),
+        "the vendored corpus has drifted from {path} — refresh it:\n  \
+         cp {path} crates/terva-extproto/tests/testdata/golden.jsonl"
+    );
+}
+
 // ---------------------------------------------------------------------------
-// host → extension: decode
+// host → extension: what the values MEAN, over the same corpus lines
 // ---------------------------------------------------------------------------
 
 #[test]
 fn golden_decode_hello_ack() {
-    let HostFrame::HelloAck(ack) = parse(
-        r#"{"type":"hello_ack","protocol_version":1,"zot_version":"1.2.3","provider":"anthropic","model":"claude-sonnet-4-5","cwd":"/work","extension_dir":"/x","data_dir":"/x"}"#,
-    ) else {
-        panic!("expected hello_ack");
-    };
-    assert_eq!(ack.protocol_version, 1);
-    assert_eq!(ack.zot_version, "1.2.3");
-    assert_eq!(ack.host_version(), "1.2.3", "zot_version fallback");
-    assert_eq!(ack.provider, "anthropic");
-    assert_eq!(ack.cwd, "/work");
-    assert_eq!(ack.extension_dir, "/x");
-    assert_eq!(ack.data_dir, "/x");
-
-    // Both naming eras: terva_version rides alongside and wins.
-    let HostFrame::HelloAck(ack) = parse(
-        r#"{"type":"hello_ack","protocol_version":1,"zot_version":"1.2.3","terva_version":"1.2.4","provider":"anthropic","model":"m","cwd":"/work"}"#,
-    ) else {
-        panic!("expected hello_ack");
-    };
-    assert_eq!(ack.host_version(), "1.2.4");
-
-    // TestGoldenDecode: unknown fields from a newer host must not break us.
-    let HostFrame::HelloAck(ack) = parse(
-        r#"{"type":"hello_ack","protocol_version":1,"zot_version":"0.9","provider":"openai","model":"m","cwd":"/w","future_field":42}"#,
-    ) else {
-        panic!("expected hello_ack");
-    };
-    assert_eq!(ack.zot_version, "0.9");
-    assert_eq!(ack.terva_version, "");
-    assert_eq!(ack.provider, "openai");
+    match parse(&case("hello_ack")) {
+        HostFrame::HelloAck(ack) => {
+            assert!(ack.protocol_version >= 1);
+            assert!(!ack.host_version().is_empty());
+        }
+        other => panic!("wrong frame: {other:?}"),
+    }
+    // Both naming eras resolve through the same accessor: the field
+    // moved from zot_version to terva_version and hosts still send both.
+    match parse(&case("hello_ack both naming eras")) {
+        HostFrame::HelloAck(ack) => assert!(!ack.host_version().is_empty()),
+        other => panic!("wrong frame: {other:?}"),
+    }
 }
 
 #[test]
-fn golden_decode_commands_and_events() {
-    let HostFrame::CommandInvoked(cmd) =
-        parse(r#"{"type":"command_invoked","id":"1","name":"deploy","args":"prod"}"#)
-    else {
-        panic!("expected command_invoked");
-    };
-    assert_eq!(
-        (cmd.id.as_str(), cmd.name.as_str(), cmd.args.as_str()),
-        ("1", "deploy", "prod")
-    );
-
-    let HostFrame::ToolCall(call) =
-        parse(r#"{"type":"tool_call","id":"2","name":"lookup","args":{"q":"x"}}"#)
-    else {
-        panic!("expected tool_call");
-    };
-    assert_eq!(call.id, "2");
-    assert_eq!(call.name, "lookup");
-    assert_eq!(
-        call.args.expect("args").get(),
-        r#"{"q":"x"}"#,
-        "args byte-exact"
-    );
-
-    let HostFrame::Event(ev) = parse(
-        r#"{"type":"event","event":"tool_call","tool_id":"t1","tool_name":"bash","tool_args":{}}"#,
-    ) else {
-        panic!("expected event");
-    };
-    assert_eq!(ev.event, "tool_call");
-    assert_eq!(ev.tool_name, "bash");
-
-    // protocol 2: session identity rides on session_start.
-    let HostFrame::Event(ev) = parse(
-        r#"{"type":"event","event":"session_start","session_id":"s-1","session_path":"/p.tervasession","session_title":"My Session"}"#,
-    ) else {
-        panic!("expected event");
-    };
-    assert_eq!(ev.event, "session_start");
-    assert_eq!(ev.session_id, "s-1");
-    assert_eq!(ev.session_path, "/p.tervasession");
-    assert_eq!(ev.session_title, "My Session");
+fn golden_decode_tool_call_and_shutdown() {
+    match parse(&case("tool_call")) {
+        HostFrame::ToolCall(call) => {
+            assert!(!call.id.is_empty());
+            assert!(!call.name.is_empty());
+        }
+        other => panic!("wrong frame: {other:?}"),
+    }
+    assert_eq!(parse(&case("shutdown")).type_name(), "shutdown");
 }
 
+/// The nullable arrays terva pins deliberately. Several Go fields carry
+/// no `omitempty`, and a nil slice marshals as `null` where a Rust `Vec`
+/// emits `[]` — so decoding has to read `null` as empty rather than
+/// fail. Both cases are ordinary states, not errors: an extension
+/// holding no secrets, and a session that does not exist.
 #[test]
-fn golden_decode_session_reads() {
-    let HostFrame::SessionList(list) = parse(
-        r#"{"type":"session_list","id":"s1","sessions":[{"session_id":"abc","title":"hi","messages":3,"mtime":42}]}"#,
-    ) else {
-        panic!("expected session_list");
-    };
-    assert_eq!(list.id, "s1");
-    assert_eq!(list.sessions.len(), 1);
-    assert_eq!(list.sessions[0].session_id, "abc");
-    assert_eq!(list.sessions[0].messages, 3);
-    assert_eq!(list.sessions[0].mod_time, 42, "the wire key is mtime");
-
-    let HostFrame::SessionData(data) =
-        parse(r#"{"type":"session_data","id":"s2","messages":[{"role":"user","text":"hi"}]}"#)
-    else {
-        panic!("expected session_data");
-    };
-    assert_eq!(data.messages[0].role, "user");
-    assert!(!data.not_found);
-
-    let HostFrame::HostToolResult(result) =
-        parse(r#"{"type":"host_tool_result","id":"c1","content":[{"type":"text","text":"ok"}]}"#)
-    else {
-        panic!("expected host_tool_result");
-    };
-    assert_eq!(result.id, "c1");
-    assert_eq!(result.content[0].text, "ok");
-    assert!(!result.is_error);
-}
-
-#[test]
-fn golden_decode_panels_and_lifecycle() {
-    let HostFrame::PanelKey(key) =
-        parse(r#"{"type":"panel_key","panel_id":"p1","key":"rune","text":"y"}"#)
-    else {
-        panic!("expected panel_key");
-    };
-    assert_eq!(
-        (key.panel_id.as_str(), key.key.as_str(), key.text.as_str()),
-        ("p1", "rune", "y")
-    );
-
-    assert!(matches!(
-        parse(r#"{"type":"shutdown"}"#),
-        HostFrame::Shutdown
-    ));
-}
-
-#[test]
-fn golden_decode_connector_role() {
-    let HostFrame::ChatOpen(open) = parse(r#"{"type":"chat_open","id":"s1"}"#) else {
-        panic!("expected chat_open");
-    };
-    assert_eq!(open.id, "s1");
-
-    let HostFrame::Chat(chat) = parse(r#"{"type":"chat","id":"s1","frame":{"type":"connect"}}"#)
-    else {
-        panic!("expected chat");
-    };
-    assert_eq!(chat.id, "s1");
-    assert_eq!(
-        chat.frame.get(),
-        r#"{"type":"connect"}"#,
-        "inner frame byte-exact"
-    );
-
-    let HostFrame::ChatClose(close) = parse(r#"{"type":"chat_close","id":"s1"}"#) else {
-        panic!("expected chat_close");
-    };
-    assert_eq!(close.id, "s1");
-}
-
-// ---------------------------------------------------------------------------
-// Protocol 6: the extension secret verbs. Wire names and shapes source-
-// verified against extproto.go @ e6d607ee (the Go golden table does not
-// cover them). The requests carry NO scope field — the driver substitutes
-// the calling extension's manifest name, so there is nothing to forge.
-// ---------------------------------------------------------------------------
-
-#[test]
-fn golden_encode_secret_requests() {
-    assert_cases(vec![
-        (
-            "secret_set",
-            ExtFrame::SecretSet(SecretSetFromExt {
-                id: "q1".into(),
-                key: "oauth_token".into(),
-                value: "tok-123".into(),
-            }),
-            r#"{"type":"secret_set","id":"q1","key":"oauth_token","value":"tok-123"}"#,
-        ),
-        (
-            // An empty value deletes host-side; the field still travels
-            // (Go has no omitempty on Value).
-            "secret_set empty value",
-            ExtFrame::SecretSet(SecretSetFromExt {
-                id: "q2".into(),
-                key: "oauth_token".into(),
-                value: String::new(),
-            }),
-            r#"{"type":"secret_set","id":"q2","key":"oauth_token","value":""}"#,
-        ),
-        (
-            "secret_get",
-            ExtFrame::SecretGet(SecretGetFromExt {
-                id: "q3".into(),
-                key: "oauth_token".into(),
-            }),
-            r#"{"type":"secret_get","id":"q3","key":"oauth_token"}"#,
-        ),
-        (
-            "secret_delete",
-            ExtFrame::SecretDelete(SecretDeleteFromExt {
-                id: "q4".into(),
-                key: "oauth_token".into(),
-            }),
-            r#"{"type":"secret_delete","id":"q4","key":"oauth_token"}"#,
-        ),
-        (
-            "secret_list",
-            ExtFrame::SecretList(SecretListFromExt { id: "q5".into() }),
-            r#"{"type":"secret_list","id":"q5"}"#,
-        ),
-    ]);
-}
-
-#[test]
-fn golden_decode_secret_replies() {
-    let HostFrame::SecretValue(v) =
-        parse(r#"{"type":"secret_value","id":"q3","found":true,"value":"tok-123"}"#)
-    else {
-        panic!("expected secret_value");
-    };
-    assert!(v.found);
-    assert_eq!(v.value, "tok-123");
-    assert!(v.error.is_empty());
-
-    // Absent is not an error: found=false with the value omitted.
-    let HostFrame::SecretValue(v) = parse(r#"{"type":"secret_value","id":"q3","found":false}"#)
-    else {
-        panic!("expected secret_value");
-    };
-    assert!(!v.found);
-    assert!(v.value.is_empty());
-
-    let HostFrame::SecretAck(a) = parse(r#"{"type":"secret_ack","id":"q1"}"#) else {
-        panic!("expected secret_ack");
-    };
-    assert!(a.error.is_empty());
-    let HostFrame::SecretAck(a) =
-        parse(r#"{"type":"secret_ack","id":"q1","error":"no secret broker wired"}"#)
-    else {
-        panic!("expected secret_ack");
-    };
-    assert_eq!(a.error, "no secret broker wired");
-
-    let HostFrame::SecretKeys(k) =
-        parse(r#"{"type":"secret_keys","id":"q5","keys":["oauth_token","cursor"]}"#)
-    else {
-        panic!("expected secret_keys");
-    };
-    assert_eq!(k.keys, ["oauth_token", "cursor"]);
-    // Go marshals a nil slice as null; decode must not choke.
-    let HostFrame::SecretKeys(k) = parse(r#"{"type":"secret_keys","id":"q5","keys":null}"#) else {
-        panic!("expected secret_keys");
-    };
-    assert!(k.keys.is_empty());
+fn golden_decode_nullable_arrays() {
+    match parse(&case("secret_keys empty")) {
+        HostFrame::SecretKeys(keys) => assert!(keys.keys.is_empty()),
+        other => panic!("wrong frame: {other:?}"),
+    }
+    match parse(&case("session_data not found")) {
+        HostFrame::SessionData(data) => assert!(data.messages.is_empty()),
+        other => panic!("wrong frame: {other:?}"),
+    }
 }

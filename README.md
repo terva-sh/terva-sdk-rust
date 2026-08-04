@@ -11,11 +11,11 @@ terva-conn-matrix (the Matrix connector) and
 tree-sitter outline extension) — and grown by demand, not speculation.
 
 **Status: P1-P9 landed** — the wire, env, and connproto/connsdk crates
-are extracted with their conformance suites (the mirrored golden corpus
-and the byte-exact host-conversation replay), **terva-conn-matrix
+are extracted with their conformance suites (terva's published golden
+corpus and the byte-exact host-conversation replay), **terva-conn-matrix
 runs on them** (verified by its hermetic suite and eight-scenario live
-harness), terva-extproto mirrors the full protocol 1..6 vocabulary with
-its own golden suite, terva-extsdk serves the extension MVP (tools,
+harness), terva-extproto covers the full protocol 1..6 vocabulary on the
+same published-corpus model, terva-extsdk serves the extension MVP (tools,
 standing context, cwd-following, jail) with a replay-style run-loop
 suite, **terva-ext-index runs on it**, the **protocol-5 connector
 carrier** composes the two halves (`Extension::connector` hosts the
@@ -84,7 +84,7 @@ Each crate states its contract in its own docs; the summary:
 | terva-env | host env conventions, no wire protocol | `envcompat` / `privfs` |
 | terva-connproto | connproto **v1..2**, plus the additive hello `secrets` declaration | terva's **published** `golden.jsonl`, vendored and drift-checked |
 | terva-connsdk | serves connproto **v1..2** (range via `ServeConfig`); `SealedState` seals the connector's own state (enc:age:v2, dual-recipient), bytes via `load`/`save` or a config type via `load_as`/`save_as` | the host-conversation replay + a Go-sealed interop fixture (both directions verified) |
-| terva-extproto | extension protocol **1..6** vocabulary | `extproto_test.go` goldens, mirrored |
+| terva-extproto | extension protocol **1..6** vocabulary | terva's **published** `golden.jsonl` (89 cases, all 49 types), vendored and drift-checked |
 | terva-extsdk | extension protocol **≥ 1** (declare a floor with `min_protocol`; cwd-following needs ≥ 2; the connector carrier needs the `carrier` feature *and* a host ≥ 5; the brokered secret verbs need ≥ 6 and fail fast below it) | replay + duplex carrier and secrets suites, run both ways round `carrier` |
 
 ### Features
@@ -96,11 +96,22 @@ connector SDK, and connsdk's at-rest sealing links `age` behind it — a
 extension should not pay for a role it cannot use, so the cost is opt-in.
 
 ```toml
-terva-extsdk = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.3.1", features = ["carrier"] }
+terva-extsdk = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.3.2", features = ["carrier"] }
 ```
 
 When terva bumps a protocol, the matching proto crate re-mirrors before
 any consumer declares the new version.
+
+## Documentation
+
+- [docs/design.md](docs/design.md) — what the SDK does and how the
+  parts fit, with diagrams and almost no code. Start here to decide
+  whether to use it.
+- [docs/architecture.md](docs/architecture.md) — how each crate is
+  built, which invariants hold it together, and where to add code.
+  For building on it, extending it, or fixing it.
+- [CHANGELOG.md](CHANGELOG.md) — what changed between two tags, and
+  what it means for code already written against the older one.
 
 ## Consuming the SDK
 
@@ -110,7 +121,7 @@ your `Cargo.lock` so `--locked` builds are reproducible:
 
 ```toml
 [dependencies]
-terva-extsdk = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.3.1" }
+terva-extsdk = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.3.2" }
 ```
 
 What changed between two tags — and what it means for code already
@@ -167,9 +178,16 @@ instead of sitting unnoticed. Byte-equality with Go's HTML-escaping
 encoder is now guaranteed rather than lucky: terva guards its corpus
 against acquiring a `<`, `>` or `&`, and this side re-checks it.
 
-**extproto is still a hand-mirror** of `extproto_test.go` — nothing is
-published for the extension protocol yet, so it carries the drift risk
-connproto just shed.
+**extproto reads terva's published corpus too**, on the same model, with
+one addition: the extension fixture reports a **direction** per frame
+(`ext_to_host` / `host_to_ext` / `both` — the `chat` tunnel envelope is
+emitted by each side), so the classification is read from the fixture
+rather than guessed here. Its 89 cases cover all 49 frame types, against
+the 41-case sample the old hand-mirror was copied from — the protocol-6
+secret verbs and the entire widget vocabulary had no coverage at all.
+That new coverage immediately earned itself: it caught this SDK emitting
+`"value":3.0` where terva emits `"value":3` for a whole-numbered meter
+widget.
 
 At-rest sealing has an oracle of its own, since a format read from the
 source is not the same as one that interoperates: a tree sealed by the

@@ -2,9 +2,10 @@
 //!
 //! Mirrors `terva/packages/agent/connproto/connproto.go` struct-for-struct and
 //! field-for-field, in the same declaration order, so our serialized frames
-//! are byte-compatible with the Go golden corpus (`connproto_test.go`,
-//! `TestGoldenFrames`). Do not reorder fields or rename keys — the schema is
-//! pinned on the terva side by golden tests and on ours by the tests below.
+//! are byte-compatible with terva's published golden corpus
+//! (`connproto/testdata/golden.jsonl`, vendored). Do not reorder fields or
+//! rename keys — the schema is pinned on the terva side by golden tests and
+//! on ours by `tests/golden.rs`.
 //!
 //! Direction naming follows the Go source: `*FromConn` frames are ours to
 //! produce (stdout), `*FromHost` frames are terva's (stdin). Decoding is
@@ -14,12 +15,13 @@
 //! # Protocol compatibility
 //!
 //! Speaks **connproto v1..2**. Frames this crate produces are asserted
-//! byte-exact against the corpus mirrored from the host's
-//! `connproto_test.go`; host frames are asserted on decode. Known caveat:
-//! byte equality with Go's HTML-escaping encoder holds only while frames
-//! avoid raw `<`, `>`, `&` (tracked upstream as a published-fixture
-//! proposal). A connproto v3 on the host side requires re-mirroring here
-//! before declaring it in `hello`.
+//! byte-exact against terva's PUBLISHED `golden.jsonl`, vendored into
+//! `tests/testdata/` and driven case by case; host frames are asserted on
+//! decode. Byte equality with Go's HTML-escaping encoder is guaranteed
+//! rather than lucky: terva guards its corpus against acquiring a `<`,
+//! `>` or `&`, and `tests/golden.rs` re-checks the vendored copy. A
+//! connproto v3 on the host side requires re-mirroring here before
+//! declaring it in `hello`.
 
 use serde::{Deserialize, Serialize};
 
