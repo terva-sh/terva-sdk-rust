@@ -16,8 +16,10 @@ connector service, all in one `src/main.rs`. Copy the directory, then:
    chat service — the same `terva_connsdk::Service` works unchanged as
    a standalone connector — and the `echo` tool with your tools. A
    tools-only extension deletes the `.connector(..)` call and the
-   `"connector": true` manifest flag; a connector-only process can use
-   `terva_connsdk::serve` directly with a `connector.json` instead.
+   `"connector": true` manifest flag; a connector-only process starts
+   from [`../connector`](../connector) instead, which serves the same
+   `Service` through `terva_connsdk::serve` and shows the sealed-state
+   handling a standalone connector needs.
 
 Try it in a scratch session:
 

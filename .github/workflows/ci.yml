@@ -22,12 +22,15 @@ jobs:
       - name: rustfmt
         run: |
           cargo fmt --check
-          cargo fmt --check --manifest-path templates/bridge/Cargo.toml
+          for t in templates/*/Cargo.toml; do cargo fmt --check --manifest-path "$t"; done
       - name: clippy
         run: |
           cargo clippy --workspace --all-targets -- -D warnings
-          cargo clippy --manifest-path templates/bridge/Cargo.toml --all-targets -- -D warnings
+          for t in templates/*/Cargo.toml; do
+            cargo clippy --manifest-path "$t" --all-targets -- -D warnings
+          done
       - name: test
         run: cargo test --workspace --locked
-      - name: template build
-        run: cargo build --manifest-path templates/bridge/Cargo.toml
+      - name: template builds
+        run: |
+          for t in templates/*/Cargo.toml; do cargo build --manifest-path "$t"; done

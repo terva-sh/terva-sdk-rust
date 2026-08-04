@@ -1,0 +1,8 @@
+{
+  "name": "echo",
+  "version": "0.1.0",
+  "exec": "./run.sh",
+  "args": [],
+  "enabled": true,
+  "description": "Template: a standalone chat connector whose credentials are sealed at rest."
+}

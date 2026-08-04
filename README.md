@@ -10,19 +10,23 @@ terva-conn-matrix (the Matrix connector) and
 [terva-ext-index](https://github.com/terva-sh/terva-ext-index) (the
 tree-sitter outline extension) — and grown by demand, not speculation.
 
-**Status: P1-P8 landed** — the wire, env, and connproto/connsdk crates
+**Status: P1-P9 landed** — the wire, env, and connproto/connsdk crates
 are extracted with their conformance suites (the mirrored golden corpus
 and the byte-exact host-conversation replay), **terva-conn-matrix
 runs on them** (verified by its hermetic suite and eight-scenario live
-harness), terva-extproto mirrors the full protocol 1..5 vocabulary with
+harness), terva-extproto mirrors the full protocol 1..6 vocabulary with
 its own golden suite, terva-extsdk serves the extension MVP (tools,
 standing context, cwd-following, jail) with a replay-style run-loop
 suite, **terva-ext-index runs on it**, the **protocol-5 connector
 carrier** composes the two halves (`Extension::connector` hosts the
 standalone connsdk engine over the `chat` envelope tunnel, proven
-end-to-end by a duplex live-conversation suite), and the release model
-below is in effect: consumers pin by tag, the
-[bridge template](templates/bridge) seeds new projects.
+end-to-end by a duplex live-conversation suite), **secrets are sealed
+at rest** (connsdk's `SealedState` for a standalone connector's own
+config, the protocol-6 brokered secret verbs for extensions — verified
+against the Go SDK in both directions), and the release model below is
+in effect: consumers pin by tag, and the
+[connector](templates/connector) and [bridge](templates/bridge)
+templates seed new projects.
 
 ## Crates
 
@@ -33,24 +37,35 @@ crates/
   terva-env        — terva home/state-dir resolution, 0600/0700 atomic
                      persistence, the stderr panic hook
   terva-connproto  — connproto v1..2 frame types, golden-tested against
-                     the host corpus (byte-exact encode / tolerant decode)
+                     the host corpus (byte-exact encode / tolerant
+                     decode), plus the additive hello `secrets`
+                     declaration
   terva-connsdk    — the connector serve loop: Service trait, Responder
                      (exactly one result per command, enforced by Drop),
                      FrameSink single-writer discipline, strict handshake,
-                     malformed-command envelope recovery
-  terva-extproto   — extproto frame types (protocol 1..5), golden-tested;
+                     malformed-command envelope recovery — and
+                     SealedState: per-value at-rest sealing of the
+                     connector's own config, dual-recipient, each value
+                     bound to its path (`load`/`save` for bytes,
+                     `load_as`/`save_as` for a config type)
+  terva-extproto   — extproto frame types (protocol 1..6), golden-tested;
                      the chat-tunnel envelope carries connproto frames
                      verbatim (RawValue — provably unperturbed bytes)
   terva-extsdk     — the extension runtime: Extension builder (tools,
                      standing context, cwd-following, min-protocol),
                      Host dirs, the self-Jail discipline, ToolResult,
-                     panic-isolated dispatch, oversize degradation —
+                     panic-isolated dispatch, oversize degradation,
+                     the protocol-6 brokered secret verbs (an extension
+                     stores through the host, not a key of its own) —
                      and the protocol-5 connector carrier: one process
                      that is also a chat connector, hosting the
                      connsdk engine over the `chat` envelope tunnel
 templates/
   bridge           — a ready-to-copy extension+connector project (one
                      tool, standing context, a stub connector service)
+  connector        — a ready-to-copy STANDALONE connector: the four
+                     verbs, and credentials sealed at rest and declared
+                     in the handshake
 ```
 
 One protocol family, one wire, composed: `Extension::connector` hosts
@@ -82,8 +97,11 @@ your `Cargo.lock` so `--locked` builds are reproducible:
 
 ```toml
 [dependencies]
-terva-extsdk = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.1.0" }
+terva-extsdk = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.2.1" }
 ```
+
+What changed between two tags — and what it means for code already
+written against the older one — is in [CHANGELOG.md](CHANGELOG.md).
 
 For an SSH remote, cargo needs the git CLI for fetching — put this in
 your project's `.cargo/config.toml`:
@@ -102,8 +120,11 @@ committing):
 terva-extsdk = { path = "/path/to/terva-sdk-rust/crates/terva-extsdk" }
 ```
 
-New projects: copy [`templates/bridge`](templates/bridge) — a working
-extension+connector skeleton wired for this model.
+New projects: copy a template — [`templates/connector`](templates/connector)
+for a standalone chat connector (four verbs, sealed credentials), or
+[`templates/bridge`](templates/bridge) for an extension, with or without
+the connector role. Both are built and linted by CI against the crates
+they demonstrate, so neither can rot.
 
 ## Development
 
@@ -126,6 +147,12 @@ against them; frames the host produces are asserted on decode. The
 corpus currently contains no `<`, `>`, `&` bytes, which is what makes
 byte-equality with Go's HTML-escaping encoder hold — tracked upstream
 with terva as a published-fixture proposal.
+
+At-rest sealing has an oracle of its own, since a format read from the
+source is not the same as one that interoperates: a tree sealed by the
+real Go `connsdk.SealedState` is committed as a fixture this SDK opens,
+and the reverse direction — Go's `Load` opening a tree this SDK sealed
+— was verified against the Go SDK directly.
 
 ## License
 

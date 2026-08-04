@@ -1,0 +1,29 @@
+[package]
+name = "terva-conn-echo"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Template: a standalone terva chat connector with sealed state"
+publish = false
+
+[[bin]]
+name = "terva-conn-echo"
+path = "src/main.rs"
+
+[dependencies]
+# Inside the SDK repo the template uses path deps, so CI builds it
+# against the crates it demonstrates and it can never rot. A copied
+# project pins a release tag instead — swap each line for its commented
+# twin (and put `[net] git-fetch-with-cli = true` in .cargo/config.toml
+# if your remote is SSH):
+terva-connproto = { path = "../../crates/terva-connproto" }
+terva-connsdk = { path = "../../crates/terva-connsdk" }
+terva-env = { path = "../../crates/terva-env" }
+# terva-connproto = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.2.1" }
+# terva-connsdk = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.2.1" }
+# terva-env = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.2.1" }
+serde = { version = "1", features = ["derive"] }
+
+# Detach from the SDK workspace so the directory works standalone when
+# copied out.
+[workspace]
