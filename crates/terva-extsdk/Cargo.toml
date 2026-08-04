@@ -21,6 +21,6 @@ carrier = ["dep:terva-connproto", "dep:terva-connsdk"]
 [dependencies]
 serde_json = { workspace = true, features = ["raw_value"] }
 terva-wire = { workspace = true }
-terva-extproto = { path = "../terva-extproto", version = "0.3.0" }
+terva-extproto = { path = "../terva-extproto", version = "0.3.1" }
 terva-connproto = { workspace = true, optional = true }
-terva-connsdk = { path = "../terva-connsdk", version = "0.3.0", optional = true }
+terva-connsdk = { path = "../terva-connsdk", version = "0.3.1", optional = true }

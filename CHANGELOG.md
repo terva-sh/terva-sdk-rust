@@ -9,6 +9,34 @@ changed, and what it means for code already written against the previous
 one. It is deliberately self-contained: the internal phase plan is not
 part of the published tree, so nothing here points at it.
 
+## 0.3.1 — connproto conformance reads terva's published corpus (2026-08-04)
+
+Test-only; no API or wire change.
+
+- **`terva-connproto` now drives its conformance suite from terva's
+  published `golden.jsonl`**, vendored into `tests/testdata/`, instead
+  of Rust literals transcribed out of Go source. terva published that
+  fixture *because* transcriptions drift silently, and this crate was
+  the transcription it had in mind.
+  - All **45** cases are exercised, against the 12 hand-written
+    functions' subset.
+  - A completeness test requires every case to be classified in
+    **exactly one** direction — encoded by us or parsed as a host frame
+    — so a frame type added upstream fails the suite instead of sitting
+    unexercised.
+  - Encode cases round-trip through our types and compare bytes, which
+    pins shape rather than values: key order, a field terva emits that
+    we do not model, and any `omitempty` divergence all fail. Verified
+    by probe, one mutation at a time, not by a green suite.
+- The `<`/`>`/`&` escaping caveat that shipped in this README from the
+  beginning is **closed**. terva guards its corpus against acquiring
+  one, so byte-equality with Go's HTML-escaping encoder holds by
+  construction; the same guard runs on this side against the vendored
+  copy.
+- **`terva-extproto` is unchanged and still a hand-mirror** — nothing is
+  published for the extension protocol yet, so it keeps the drift risk
+  connproto just shed.
+
 ## 0.3.0 — the carrier is opt-in (2026-08-04)
 
 **Breaking, for extensions that carry a connector.** Everything else is

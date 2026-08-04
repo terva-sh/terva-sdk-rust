@@ -23,9 +23,9 @@ path = "src/main.rs"
 terva-extsdk = { path = "../../crates/terva-extsdk", features = ["carrier"] }
 terva-connproto = { path = "../../crates/terva-connproto" }
 terva-connsdk = { path = "../../crates/terva-connsdk" }
-# terva-extsdk = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.3.0", features = ["carrier"] }
-# terva-connproto = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.3.0" }
-# terva-connsdk = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.3.0" }
+# terva-extsdk = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.3.1", features = ["carrier"] }
+# terva-connproto = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.3.1" }
+# terva-connsdk = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.3.1" }
 
 # Detach from the SDK workspace so the directory works standalone when
 # copied out.
