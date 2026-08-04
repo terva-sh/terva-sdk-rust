@@ -67,7 +67,7 @@ Each crate states its contract in its own docs; the summary:
 | terva-wire | protocol-agnostic framing (4 MiB cap) | `packages/lineframe` |
 | terva-env | host env conventions, no wire protocol | `envcompat` / `privfs` |
 | terva-connproto | connproto **v1..2**, plus the additive hello `secrets` declaration | `connproto_test.go` goldens, mirrored |
-| terva-connsdk | serves connproto **v1..2** (range via `ServeConfig`); `SealedState` seals the connector's own state (enc:age:v2, dual-recipient) | the host-conversation replay + a Go-sealed interop fixture (both directions verified) |
+| terva-connsdk | serves connproto **v1..2** (range via `ServeConfig`); `SealedState` seals the connector's own state (enc:age:v2, dual-recipient), bytes via `load`/`save` or a config type via `load_as`/`save_as` | the host-conversation replay + a Go-sealed interop fixture (both directions verified) |
 | terva-extproto | extension protocol **1..6** vocabulary | `extproto_test.go` goldens, mirrored |
 | terva-extsdk | extension protocol **≥ 1** (declare a floor with `min_protocol`; cwd-following needs ≥ 2; the connector carrier activates only on hosts ≥ 5; the brokered secret verbs need ≥ 6 and fail fast below it) | replay + duplex carrier and secrets suites |
 

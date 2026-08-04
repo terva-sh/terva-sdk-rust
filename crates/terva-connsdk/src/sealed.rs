@@ -46,6 +46,8 @@ use age::secrecy::ExposeSecret;
 use age::x25519::{Identity, Recipient};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
+use serde::de::DeserializeOwned;
+use serde::Serialize;
 use serde_json::{Map, Value};
 
 /// Marks a field-encrypted value: `"enc:age:v2:" + base64(binary age
@@ -161,6 +163,33 @@ impl SealedState {
         open_doc(&bytes, &self.scope(), &self.paths, &id)
     }
 
+    /// [`SealedState::load`] straight into the connector's own config type —
+    /// the shape nearly every connector wants, since the bytes exist only to
+    /// be deserialized. Rust-side ergonomics; the Go SDK's `Load` has no
+    /// twin for it, and nothing about the file changes.
+    ///
+    /// A connector that has never been configured loads from `{}`, so give
+    /// the type `#[serde(default)]` if that should deserialize rather than
+    /// fail on a missing field. It is the state worth handling well: it is
+    /// every connector's first run.
+    ///
+    /// The error names a position but never carries `serde_json`'s message.
+    /// By this point the document holds OPENED secrets, and serde's type
+    /// errors quote the offending value (`invalid type: string "syt_…"`) —
+    /// a config schema change must not turn the connector's own error log
+    /// into the leak that the sealing was for.
+    pub fn load_as<T: DeserializeOwned>(&self) -> io::Result<T> {
+        let bytes = self.load()?;
+        serde_json::from_slice(&bytes).map_err(|e| {
+            io::Error::other(format!(
+                "parse {}: unexpected config shape at line {} column {}",
+                self.path().display(),
+                e.line(),
+                e.column()
+            ))
+        })
+    }
+
     /// Seals every declared secret and writes the config, owner-only
     /// (0700 dir, 0600 file, tmp + rename).
     ///
@@ -184,6 +213,41 @@ impl SealedState {
             &[&own as &dyn age::Recipient, &terva as &dyn age::Recipient],
         )?;
         terva_env::write_private(&self.path(), &sealed)
+    }
+
+    /// [`SealedState::load_as`]'s other half: serialize and save in one step.
+    ///
+    /// Two things worth knowing, both about what the file IS:
+    ///
+    /// The value must serialize to a JSON **object**, refused here rather
+    /// than left to the sealing layer. [`SealedState::save`] inherits an
+    /// asymmetry from the Go SDK — the plaintext path normalizes whatever it
+    /// is given, the sealing path insists on an object — so an array would
+    /// write happily on a host that never ran `terva secret init` and fail
+    /// on one that did. Discovering a constraint at the moment encryption
+    /// gets turned on is the worst available time.
+    ///
+    /// The whole document is replaced, so the type has to model everything
+    /// in the file. A field this type does not carry is a field the next
+    /// save drops: undeclared plaintext values — chat ids, poll offsets,
+    /// pairing claims — are state, not spare room. `#[serde(flatten)]` into
+    /// a catch-all map is the escape hatch when a connector genuinely does
+    /// not know the whole shape.
+    pub fn save_as<T: Serialize + ?Sized>(&self, value: &T) -> io::Result<()> {
+        let doc = serde_json::to_value(value).map_err(|_| {
+            io::Error::other(format!(
+                "serialize {}: the config could not be encoded as JSON",
+                self.path().display()
+            ))
+        })?;
+        let Value::Object(root) = doc else {
+            return Err(io::Error::other(format!(
+                "serialize {}: a connector's state file must be a JSON object, not {}",
+                self.path().display(),
+                type_name(&doc)
+            )));
+        };
+        self.save(&encode_doc(&root)?)
     }
 
     /// Reports whether every declared secret in the file on disk is sealed,
@@ -849,5 +913,144 @@ mod tests {
 
         std::env::remove_var("TERVA_HOME");
         let _ = fs::remove_dir_all(&home);
+    }
+
+    fn scratch_home(tag: &str) -> PathBuf {
+        let home = std::env::temp_dir().join(format!("terva-connsdk-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        home
+    }
+
+    #[derive(Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+    #[serde(default)]
+    struct DemoConfig {
+        homeserver: String,
+        access_token: String,
+        poll_offset: i64,
+    }
+
+    /// The typed pair on an explicit home (no TERVA_HOME, so no env lock):
+    /// the empty first run, a round trip with the declared path sealed in
+    /// place, and large integers still surviving through serde rather than
+    /// only through `Value`.
+    #[test]
+    fn typed_load_and_save_round_trip() {
+        let home = scratch_home("typed");
+        let state = SealedState::with_home(&home, "matrix", ["/access_token"]);
+
+        // Never configured: `{}`, which #[serde(default)] absorbs.
+        assert_eq!(
+            state.load_as::<DemoConfig>().unwrap(),
+            DemoConfig::default()
+        );
+
+        let terva_id = Identity::generate();
+        fs::write(
+            home.join("config.json"),
+            format!(
+                r#"{{"secrets":{{"recipient":"{}"}}}}"#,
+                terva_id.to_public()
+            ),
+        )
+        .unwrap();
+
+        let cfg = DemoConfig {
+            homeserver: "https://m.ex".into(),
+            access_token: "syt_live".into(),
+            poll_offset: 9007199254740993,
+        };
+        state.save_as(&cfg).unwrap();
+
+        let on_disk = fs::read_to_string(state.path()).unwrap();
+        assert!(
+            !on_disk.contains("syt_live"),
+            "save_as must seal the declared path, not just write through"
+        );
+        assert!(
+            on_disk.contains("https://m.ex"),
+            "undeclared stays readable"
+        );
+        state.clean().unwrap();
+        assert_eq!(state.load_as::<DemoConfig>().unwrap(), cfg);
+
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// A parse failure must not quote what it choked on: by load_as the
+    /// document holds OPENED secrets, and serde's own message would put the
+    /// token in whatever the connector logs.
+    #[test]
+    fn a_typed_parse_error_never_quotes_the_opened_secret() {
+        let home = scratch_home("typed-err");
+        let state = SealedState::with_home(&home, "matrix", ["/access_token"]);
+        let terva_id = Identity::generate();
+        fs::write(
+            home.join("config.json"),
+            format!(
+                r#"{{"secrets":{{"recipient":"{}"}}}}"#,
+                terva_id.to_public()
+            ),
+        )
+        .unwrap();
+        state
+            .save_as(&DemoConfig {
+                access_token: "syt_live".into(),
+                ..DemoConfig::default()
+            })
+            .unwrap();
+
+        // The schema moved on: the token's field now wants a number.
+        #[derive(Debug, serde::Deserialize)]
+        #[allow(dead_code)]
+        struct Reshaped {
+            access_token: i64,
+        }
+        let err = state.load_as::<Reshaped>().unwrap_err().to_string();
+        assert!(
+            err.contains("line"),
+            "the error should locate itself: {err}"
+        );
+        assert!(
+            !err.contains("syt_live"),
+            "the parse error must not carry the opened secret: {err}"
+        );
+
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// The object-shape refusal is the same with and without a host
+    /// recipient. save()'s plaintext path normalizes anything, so without
+    /// this check a non-object would write fine until the day someone ran
+    /// `terva secret init`.
+    #[test]
+    fn save_as_refuses_a_non_object_whether_or_not_sealing_is_on() {
+        let sealing = scratch_home("typed-shape-sealed");
+        let terva_id = Identity::generate();
+        fs::write(
+            sealing.join("config.json"),
+            format!(
+                r#"{{"secrets":{{"recipient":"{}"}}}}"#,
+                terva_id.to_public()
+            ),
+        )
+        .unwrap();
+        let plain = scratch_home("typed-shape-plain");
+
+        for home in [&sealing, &plain] {
+            let state = SealedState::with_home(home, "matrix", ["/access_token"]);
+            let err = state.save_as(&vec!["a"]).unwrap_err().to_string();
+            assert!(
+                err.contains("must be a JSON object, not array"),
+                "{home:?}: {err}"
+            );
+            assert!(
+                !state.path().exists(),
+                "{home:?}: a refused save must not touch the file"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&sealing);
+        let _ = fs::remove_dir_all(&plain);
     }
 }
