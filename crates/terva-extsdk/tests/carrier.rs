@@ -6,6 +6,11 @@
 //! The duplex harness exists because the engine runs on its own threads:
 //! each expectation waits (bounded) for the next frame on the extension's
 //! stdout, so the tests are deterministic without sleeps.
+//!
+//! The whole file is gated on the `carrier` feature — without it there is
+//! no role to exercise, and the connector SDK this drives it through is
+//! not even linked. `just ci` runs the suite both ways.
+#![cfg(feature = "carrier")]
 
 use std::io::{self, Read, Write};
 use std::sync::mpsc;

@@ -16,12 +16,16 @@ path = "src/main.rs"
 # project pins a release tag instead — swap each line for its commented
 # twin (and put `[net] git-fetch-with-cli = true` in .cargo/config.toml
 # if your remote is SSH):
-terva-extsdk = { path = "../../crates/terva-extsdk" }
+# `carrier` is what makes this an extension that is ALSO a connector.
+# It is off by default in terva-extsdk because it pulls in the whole
+# connector SDK — a tools-only extension drops both lines below and the
+# feature, and builds against a 14-package graph instead of 129.
+terva-extsdk = { path = "../../crates/terva-extsdk", features = ["carrier"] }
 terva-connproto = { path = "../../crates/terva-connproto" }
 terva-connsdk = { path = "../../crates/terva-connsdk" }
-# terva-extsdk = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.2.1" }
-# terva-connproto = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.2.1" }
-# terva-connsdk = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.2.1" }
+# terva-extsdk = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.3.0", features = ["carrier"] }
+# terva-connproto = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.3.0" }
+# terva-connsdk = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.3.0" }
 
 # Detach from the SDK workspace so the directory works standalone when
 # copied out.

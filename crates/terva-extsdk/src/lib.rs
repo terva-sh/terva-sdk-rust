@@ -41,6 +41,24 @@
 //! handler must therefore not be standing on. The loop remains the
 //! single writer; the worker only ever sends it events.
 //!
+//! # Features
+//!
+//! `carrier` (**off by default**) enables the protocol-5 connector role:
+//! [`Extension::connector`], [`ConnectorRole`], and the `chat` tunnel
+//! handling. It links the whole connector SDK, and connsdk's at-rest
+//! sealing links `age` behind it — 129 packages in the dependency graph
+//! against 14 without. A tools-only extension should never pay that, so
+//! it opts in rather than out:
+//!
+//! ```toml
+//! terva-extsdk = { git = "…", tag = "…", features = ["carrier"] }
+//! ```
+//!
+//! With the feature off, a `chat_open` (which a host has no reason to
+//! send — it follows a `register_connector` this extension never emits)
+//! is still answered with a `chat_down`, so nothing waits on a reply
+//! that is not coming.
+//!
 //! # Protocol compatibility
 //!
 //! Runs against **extension protocol ≥ 1**; declare your real floor with
@@ -53,9 +71,11 @@
 //! fail fast with a protocol error — declare `min_protocol(6)` if your
 //! extension cannot work without them.
 
+#[cfg(feature = "carrier")]
 mod carrier;
 mod jail;
 
+#[cfg(feature = "carrier")]
 pub use carrier::ConnectorRole;
 pub use jail::{Jail, JailError};
 
@@ -66,8 +86,10 @@ use std::sync::mpsc;
 use std::thread;
 
 use serde_json::value::RawValue;
+#[cfg(feature = "carrier")]
+use terva_extproto::ChatFrame;
 use terva_extproto::{
-    ChatDownFromExt, ChatFrame, ContentBlock, ExtFrame, HelloFromExt, HostFrame, ParsedHostFrame,
+    ChatDownFromExt, ContentBlock, ExtFrame, HelloFromExt, HostFrame, ParsedHostFrame,
     RegisterContextFromExt, RegisterToolFromExt, SecretDeleteFromExt, SecretGetFromExt,
     SecretListFromExt, SecretSetFromExt, SubscribeFromExt, ToolCallFromHost, ToolResultFromExt,
     EVENT_SESSION_START, MAX_FRAME_BYTES,
@@ -84,11 +106,13 @@ pub(crate) enum LoopEvent {
     ReadError(io::Error),
     /// One inner connproto frame from the engine (LF stripped); the
     /// loop wraps it in a `chat` envelope.
+    #[cfg(feature = "carrier")]
     ChatOut {
         id: String,
         line: Vec<u8>,
     },
     /// The engine for session `id` ended; empty error = orderly.
+    #[cfg(feature = "carrier")]
     ChatEnded {
         id: String,
         error: String,
@@ -515,6 +539,7 @@ pub struct Extension {
     context: Option<String>,
     follow_cwd: bool,
     tools: Vec<(Tool, Handler)>,
+    #[cfg(feature = "carrier")]
     connector: Option<carrier::ConnectorDecl>,
 }
 
@@ -527,6 +552,7 @@ impl Extension {
             context: None,
             follow_cwd: false,
             tools: Vec::new(),
+            #[cfg(feature = "carrier")]
             connector: None,
         }
     }
@@ -577,6 +603,11 @@ impl Extension {
     /// the host refuses the role at the wire otherwise. On a host older
     /// than protocol 5 the role never activates (no `chat_open` will
     /// come); the run loop logs that at handshake time.
+    ///
+    /// Requires the **`carrier`** feature, which is off by default —
+    /// it costs the whole connector SDK and, through its at-rest
+    /// sealing, `age`.
+    #[cfg(feature = "carrier")]
     pub fn connector<S, F>(mut self, role: ConnectorRole, mut factory: F) -> Self
     where
         S: terva_connsdk::Service + Send + 'static,
@@ -666,6 +697,7 @@ impl Extension {
                 &ExtFrame::RegisterContext(RegisterContextFromExt { text: text.clone() }),
             )?;
         }
+        #[cfg(feature = "carrier")]
         if self.connector.is_some() {
             // The role only; identity, protocol range, and capabilities
             // all travel in the inner connproto hello at chat_open time.
@@ -748,6 +780,7 @@ impl Extension {
             }),
             ..Host::default()
         };
+        #[cfg(feature = "carrier")]
         let mut chat: Option<carrier::ChatEngine> = None;
         // Blocking ext→host requests awaiting their reply, by request id.
         let mut pending: HashMap<String, mpsc::SyncSender<HostFrame>> = HashMap::new();
@@ -767,6 +800,7 @@ impl Extension {
                     // EOF: the host closed the wire. Stop any live
                     // engine (its threads are reaped by process exit,
                     // matching the Go SDK's non-joining teardown).
+                    #[cfg(feature = "carrier")]
                     if let Some(mut engine) = chat.take() {
                         engine.stop();
                     }
@@ -781,6 +815,7 @@ impl Extension {
                     return Ok(());
                 }
                 LoopEvent::ReadError(err) => return Err(err),
+                #[cfg(feature = "carrier")]
                 LoopEvent::ChatOut { id, line } => {
                     // Wrap one inner connproto frame in a `chat`
                     // envelope. A displaced session's stragglers are
@@ -803,6 +838,7 @@ impl Extension {
                     }
                     continue;
                 }
+                #[cfg(feature = "carrier")]
                 LoopEvent::ChatEnded { id, error } => {
                     // Ordered after the engine's last ChatOut: serve_on
                     // joins its writer before returning, and the exit
@@ -825,6 +861,7 @@ impl Extension {
                         // answered.
                         match closing {
                             Some(Closing::Shutdown) => {
+                                #[cfg(feature = "carrier")]
                                 if let Some(mut engine) = chat.take() {
                                     engine.stop();
                                 }
@@ -908,6 +945,7 @@ impl Extension {
                         host.data_dir,
                         host.extension_dir
                     );
+                    #[cfg(feature = "carrier")]
                     if self.connector.is_some() && host.protocol_version < 5 {
                         // Feature detection per the protocol history:
                         // never sit waiting for a chat_open an older
@@ -971,6 +1009,23 @@ impl Extension {
                         HostFrame::SecretKeys(reply),
                     );
                 }
+                // Without the carrier there is no role to activate. The
+                // host should never send this (chat_open only follows a
+                // register_connector we did not send), but a chat
+                // consumer left waiting for a chat_down that never comes
+                // is a worse failure than an unnecessary answer.
+                #[cfg(not(feature = "carrier"))]
+                HostFrame::ChatOpen(open) => {
+                    emit(
+                        &self.name,
+                        &mut output,
+                        &ExtFrame::ChatDown(ChatDownFromExt {
+                            id: open.id,
+                            error: "extension does not provide a connector".to_string(),
+                        }),
+                    )?;
+                }
+                #[cfg(feature = "carrier")]
                 HostFrame::ChatOpen(open) => {
                     // Last-open-wins: displace any stale session first.
                     // Its stragglers (including its eventual chat_down)
@@ -1004,6 +1059,7 @@ impl Extension {
                         )?;
                     }
                 }
+                #[cfg(feature = "carrier")]
                 HostFrame::Chat(chat_frame) => match &mut chat {
                     Some(engine) if engine.id == chat_frame.id => {
                         if !engine.feed(chat_frame.frame.get()) {
@@ -1024,6 +1080,7 @@ impl Extension {
                         self.name, chat_frame.id
                     ),
                 },
+                #[cfg(feature = "carrier")]
                 HostFrame::ChatClose(close) => {
                     // The chat consumer left. The engine unwinds via
                     // EOF and its exit path sends the confirming
@@ -1043,6 +1100,7 @@ impl Extension {
                         closing = Some(Closing::Shutdown);
                         continue;
                     }
+                    #[cfg(feature = "carrier")]
                     if let Some(mut engine) = chat.take() {
                         engine.stop();
                     }

@@ -26,11 +26,16 @@ jobs:
       - name: clippy
         run: |
           cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy --workspace --all-features --all-targets -- -D warnings
           for t in templates/*/Cargo.toml; do
             cargo clippy --manifest-path "$t" --all-targets -- -D warnings
           done
+      # Both ways round the `carrier` feature: default off is what every
+      # tools-only extension builds.
       - name: test
-        run: cargo test --workspace --locked
+        run: |
+          cargo test --workspace --locked
+          cargo test --workspace --all-features --locked
       - name: template builds
         run: |
           for t in templates/*/Cargo.toml; do cargo build --manifest-path "$t"; done

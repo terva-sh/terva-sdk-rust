@@ -57,9 +57,10 @@ crates/
                      panic-isolated dispatch, oversize degradation,
                      the protocol-6 brokered secret verbs (an extension
                      stores through the host, not a key of its own) —
-                     and the protocol-5 connector carrier: one process
-                     that is also a chat connector, hosting the
-                     connsdk engine over the `chat` envelope tunnel
+                     and, behind the off-by-default `carrier` feature,
+                     the protocol-5 connector carrier: one process that
+                     is also a chat connector, hosting the connsdk
+                     engine over the `chat` envelope tunnel
 templates/
   bridge           — a ready-to-copy extension+connector project (one
                      tool, standing context, a stub connector service)
@@ -84,7 +85,19 @@ Each crate states its contract in its own docs; the summary:
 | terva-connproto | connproto **v1..2**, plus the additive hello `secrets` declaration | `connproto_test.go` goldens, mirrored |
 | terva-connsdk | serves connproto **v1..2** (range via `ServeConfig`); `SealedState` seals the connector's own state (enc:age:v2, dual-recipient), bytes via `load`/`save` or a config type via `load_as`/`save_as` | the host-conversation replay + a Go-sealed interop fixture (both directions verified) |
 | terva-extproto | extension protocol **1..6** vocabulary | `extproto_test.go` goldens, mirrored |
-| terva-extsdk | extension protocol **≥ 1** (declare a floor with `min_protocol`; cwd-following needs ≥ 2; the connector carrier activates only on hosts ≥ 5; the brokered secret verbs need ≥ 6 and fail fast below it) | replay + duplex carrier and secrets suites |
+| terva-extsdk | extension protocol **≥ 1** (declare a floor with `min_protocol`; cwd-following needs ≥ 2; the connector carrier needs the `carrier` feature *and* a host ≥ 5; the brokered secret verbs need ≥ 6 and fail fast below it) | replay + duplex carrier and secrets suites, run both ways round `carrier` |
+
+### Features
+
+`terva-extsdk` has one: **`carrier`**, off by default, enabling the
+protocol-5 connector role (`Extension::connector`). It links the whole
+connector SDK, and connsdk's at-rest sealing links `age` behind it — a
+**129-package** dependency graph against **14** without. A tools-only
+extension should not pay for a role it cannot use, so the cost is opt-in.
+
+```toml
+terva-extsdk = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.3.0", features = ["carrier"] }
+```
 
 When terva bumps a protocol, the matching proto crate re-mirrors before
 any consumer declares the new version.

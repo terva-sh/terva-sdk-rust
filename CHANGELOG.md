@@ -9,11 +9,36 @@ changed, and what it means for code already written against the previous
 one. It is deliberately self-contained: the internal phase plan is not
 part of the published tree, so nothing here points at it.
 
-## Unreleased
+## 0.3.0 — the carrier is opt-in (2026-08-04)
 
-No crate changes, so no tag: pinning v0.2.1 gets you all of the code
-below already. Published to the mirror because a template is copied by
-browsing, not by pinning.
+**Breaking, for extensions that carry a connector.** Everything else is
+unaffected, and most consumers get a much smaller build for free.
+
+- **`Extension::connector` and `ConnectorRole` now require the
+  `carrier` feature**, which is **off by default**. It links the whole
+  connector SDK, and connsdk's at-rest sealing links `age` behind it:
+  terva-extsdk's dependency graph is **129 packages** with the feature
+  and **14** without. Every tools-only extension was paying for a role
+  it could not use.
+
+  If you call `Extension::connector`, add the feature:
+
+  ```toml
+  terva-extsdk = { git = "…", tag = "v0.3.0", features = ["carrier"] }
+  ```
+
+  Anything that does not is already done — rebuild and watch the
+  compile time.
+- Wire behavior is unchanged in both configurations. Without the
+  feature, a `chat_open` still gets a `chat_down` naming the reason,
+  so a host that sends one anyway (it has no reason to: `chat_open`
+  follows a `register_connector` that is never emitted) is never left
+  waiting.
+- The test suite runs **both ways** round the feature now. A feature
+  only ever exercised in one position is a feature that breaks the
+  first time someone puts it in the other.
+
+Also in this release, and not breaking anything:
 
 - **`templates/connector`** — a copyable **standalone** connector: the
   four verbs terva invokes, and credentials sealed at rest *and*
