@@ -19,9 +19,9 @@ path = "src/main.rs"
 terva-connproto = { path = "../../crates/terva-connproto" }
 terva-connsdk = { path = "../../crates/terva-connsdk" }
 terva-env = { path = "../../crates/terva-env" }
-# terva-connproto = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.3.2" }
-# terva-connsdk = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.3.2" }
-# terva-env = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.3.2" }
+# terva-connproto = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.3.3" }
+# terva-connsdk = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.3.3" }
+# terva-env = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.3.3" }
 serde = { version = "1", features = ["derive"] }
 
 # Detach from the SDK workspace so the directory works standalone when

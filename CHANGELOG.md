@@ -9,6 +9,35 @@ changed, and what it means for code already written against the previous
 one. It is deliberately self-contained: the internal phase plan is not
 part of the published tree, so nothing here points at it.
 
+## 0.3.3 — the connproto corpus carries a direction (2026-08-27)
+
+Test-only; no API or wire change. Nothing you have written against 0.3.2
+needs to move.
+
+- **Refreshed `terva-connproto`'s vendored corpus** from terva
+  `d83f651a`. Its envelope gained a `dir` field per line —
+  `conn_to_host` or `host_to_conn` — so it now matches the shape the
+  extproto corpus already published in 0.3.2. One envelope across both
+  protocols: a consumer speaking each needs one loader, not two.
+  - Every `{name, frame}` pair is **unchanged** upstream; only the
+    envelope grew. The suite reads direction off `name`/`frame` and is
+    parse-tolerant of the new key, so all twelve tests passed untouched
+    — including the drift check, which is what that check existed for.
+- **Not yet consumed.** `terva-connproto` still derives the conn/host
+  split by round-tripping each frame through its own types rather than
+  reading `dir`. That is deliberate for this release: asserting the two
+  **agree** is strictly stronger than either alone — it would catch a
+  frame modelled on the wrong side, which round-tripping against
+  ourselves cannot — and it deserves its own change rather than riding
+  along with a data refresh. The reasoning is recorded in
+  `crates/terva-connproto/tests/golden.rs` where the classification is
+  explained.
+
+> Refreshing a vendored corpus, note that `just golden-drift` compares
+> against whatever the sibling terva checkout currently holds. Pull terva
+> first — a stale checkout reports drift against the copy it still has,
+> which reads exactly like a bad vendored copy and is not one.
+
 ## 0.3.2 — extproto conformance reads terva's published corpus (2026-08-04)
 
 - **`terva-extproto` now drives its conformance suite from terva's

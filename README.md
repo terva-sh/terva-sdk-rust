@@ -96,7 +96,7 @@ connector SDK, and connsdk's at-rest sealing links `age` behind it — a
 extension should not pay for a role it cannot use, so the cost is opt-in.
 
 ```toml
-terva-extsdk = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.3.2", features = ["carrier"] }
+terva-extsdk = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.3.3", features = ["carrier"] }
 ```
 
 When terva bumps a protocol, the matching proto crate re-mirrors before
@@ -121,7 +121,7 @@ your `Cargo.lock` so `--locked` builds are reproducible:
 
 ```toml
 [dependencies]
-terva-extsdk = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.3.2" }
+terva-extsdk = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.3.3" }
 ```
 
 What changed between two tags — and what it means for code already

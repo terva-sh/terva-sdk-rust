@@ -2,8 +2,8 @@
 //!
 //! `testdata/golden.jsonl` is a verbatim copy of terva's
 //! `packages/agent/connproto/testdata/golden.jsonl` — one
-//! `{"name":…,"frame":…}` per line, the frame carried as a JSON *string*
-//! so nobody re-encodes it on the way in. terva publishes it precisely so
+//! `{"name":…,"dir":…,"frame":…}` per line, the frame carried as a JSON
+//! *string* so nobody re-encodes it on the way in. terva publishes it so
 //! non-Go connectors stop hand-copying frame literals out of Go source:
 //! a transcription drifts silently and nothing fails when it does. This
 //! file used to be that transcription.
@@ -25,7 +25,15 @@
 //!
 //! [`every_case_is_classified`] is what keeps this honest as the corpus
 //! grows: every line must be exactly one of the two, so a frame type
-//! added upstream fails here instead of sitting unexercised.
+//! added upstream fails here instead of sitting unexercised. It decides
+//! which is which by ROUND TRIP — whether our own types can re-encode
+//! the frame, or parse it — not from a hand-kept list of names.
+//!
+//! The corpus now also publishes `dir` per line, which this crate does
+//! not yet read (the sibling `terva-extproto` does). Deriving the split
+//! locally and asserting it AGREES with the published `dir` would be
+//! strictly stronger than either alone: it would catch a frame we model
+//! on the wrong side, which round-tripping against ourselves cannot.
 //!
 //! The copy is verified against a real checkout by
 //! [`the_vendored_corpus_matches_upstream`], which is env-gated —
