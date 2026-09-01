@@ -328,7 +328,25 @@ fn golden_decode_send_image_send_file_typing() {
     let typing = parse(&case("typing"));
     assert_eq!(typing.command_id(), None, "typing owes no result");
     match typing {
-        HostFrame::Typing(t) => assert_eq!(t.chat_id, "c1"),
+        HostFrame::Typing(t) => {
+            assert_eq!(t.chat_id, "c1");
+            assert_eq!(t.active, None, "absent active is the plain typing pulse");
+        }
+        other => panic!("wrong frame: {other:?}"),
+    }
+    // Feature typing_stop: the same frame with active:false withdraws the
+    // indicator. Still no result owed.
+    let stop = parse(&case("typing stop"));
+    assert_eq!(
+        stop.command_id(),
+        None,
+        "a typing stop owes no result either"
+    );
+    match stop {
+        HostFrame::Typing(t) => {
+            assert_eq!(t.chat_id, "c1");
+            assert_eq!(t.active, Some(false));
+        }
         other => panic!("wrong frame: {other:?}"),
     }
 }

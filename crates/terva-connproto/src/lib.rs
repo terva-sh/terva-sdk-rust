@@ -423,10 +423,16 @@ pub struct SendFileFromHost {
 }
 
 /// Fire-and-forget; no id, no result. Re-asserted every typing_refresh_ms.
+/// `active` absent means typing; `Some(false)` is the stop signal (feature
+/// `typing_stop`), which the host sends once after the reply — and only to
+/// a connector that declared the feature, since one that never learned the
+/// field would read it as one more start.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TypingFromHost {
     pub chat_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

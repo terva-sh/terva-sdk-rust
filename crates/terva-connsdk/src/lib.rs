@@ -191,7 +191,9 @@ pub trait Service {
         responder: Responder,
     );
 
-    /// Fire-and-forget; no result is ever owed for typing.
+    /// Fire-and-forget; no result is ever owed for typing. A connector
+    /// that declared `typing_stop` also receives `active: Some(false)`
+    /// here once after each reply — withdraw the indicator then.
     fn typing(&mut self, _typing: TypingFromHost, _session: &Session, _sink: &FrameSink) {}
 }
 

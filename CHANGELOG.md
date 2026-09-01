@@ -9,6 +9,24 @@ changed, and what it means for code already written against the previous
 one. It is deliberately self-contained: the internal phase plan is not
 part of the published tree, so nothing here points at it.
 
+## 0.3.4 — the typing stop signal (2026-08-31)
+
+Additive; nothing written against 0.3.3 changes.
+
+- **`TypingFromHost` gains `active: Option<bool>`** — terva's typing stop
+  (its feature `typing_stop`, terva #863). Absent means the plain pulse
+  every connector already handles; `Some(false)` is one stop sent after
+  each reply, to a connector that declared the feature and to no other
+  — a connector that never learned the field would read the stop as one
+  more start and lengthen exactly the tail it exists to cut. The
+  `Service::typing` hook is unchanged: it already receives the whole
+  frame, so a connector reads the field there and declares
+  `"typing_stop"` in its `features` when it acts on it. Serialized only
+  when set, so the crate's own encoding of the frame is byte-identical
+  for the old case.
+- **Refreshed the vendored corpus** from terva `60bc74aa`: one new case,
+  `typing stop`, classified and decoded like the rest.
+
 ## 0.3.3 — the connproto corpus carries a direction (2026-08-27)
 
 Test-only; no API or wire change. Nothing you have written against 0.3.2
