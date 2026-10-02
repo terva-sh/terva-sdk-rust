@@ -27,6 +27,10 @@
 
 use std::io::{self, BufReader, Read, Write};
 use std::sync::mpsc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use std::thread;
 
 use terva_connproto::{
@@ -251,12 +255,19 @@ enum WriterMsg {
 pub struct FrameSink {
     tx: mpsc::Sender<WriterMsg>,
     events: mpsc::Sender<Event>,
+    chat_parents: Arc<AtomicBool>,
 }
 
 impl FrameSink {
     /// Queue a frame. A dead writer is not an error here — the serve loop
     /// learns of it through its own fatal event and exits.
-    pub fn send(&self, frame: ConnFrame) {
+    pub fn send(&self, mut frame: ConnFrame) {
+        if !self.chat_parents.load(Ordering::Relaxed) {
+            if let ConnFrame::Message(message) = &mut frame {
+                message.parent_chat_id.clear();
+                message.parent_chat_kind.clear();
+            }
+        }
         let _ = self.tx.send(WriterMsg::Frame(Box::new(frame)));
     }
 
@@ -302,6 +313,7 @@ impl FrameSink {
             FrameSink {
                 tx: writer_tx,
                 events: event_tx,
+                chat_parents: Arc::new(AtomicBool::new(true)),
             },
             fatal_rx,
         )
@@ -335,6 +347,7 @@ where
     let sink = FrameSink {
         tx: frame_tx.clone(),
         events: event_tx.clone(),
+        chat_parents: Arc::new(AtomicBool::new(false)),
     };
     // The reader thread is deliberately detached: it sits in a blocking read
     // we cannot interrupt after `shutdown`; process exit reaps it.
@@ -496,6 +509,16 @@ fn serve_loop(
     let Some(session) = wait_hello_ack(events, config)? else {
         return Ok(()); // host vanished before the ack — clean exit
     };
+    sink.chat_parents.store(
+        session.protocol >= 2
+            && session.host_consumes("chat_parents")
+            && config
+                .capabilities
+                .features
+                .iter()
+                .any(|f| f == "chat_parents"),
+        Ordering::Relaxed,
+    );
     eprintln!(
         "[connsdk] handshake complete: protocol {}, host {}, data_dir {}",
         session.protocol, session.host_version, session.data_dir

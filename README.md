@@ -89,6 +89,11 @@ Each crate states its contract in its own docs; the summary:
 
 ### Features
 
+At connproto protocol 2, `MessageFromConn` carries optional `parent_chat_id` and `parent_chat_kind` for a thread's containing chat.
+Keep `chat_id` and `chat_kind` as the thread's identity. Use an explicit `dm`, `group`, or `channel` parent kind.
+Declare `chat_parents` in `ServeConfig.capabilities.features`. `FrameSink` removes the fields unless the host also declares that feature.
+The host resolves the parent's current permission and intersects it with any thread restriction. `scope_id` grants no access.
+
 `terva-extsdk` has one: **`carrier`**, off by default, enabling the
 protocol-5 connector role (`Extension::connector`). It links the whole
 connector SDK, and connsdk's at-rest sealing links `age` behind it — a
@@ -96,7 +101,7 @@ connector SDK, and connsdk's at-rest sealing links `age` behind it — a
 extension should not pay for a role it cannot use, so the cost is opt-in.
 
 ```toml
-terva-extsdk = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.3.4", features = ["carrier"] }
+terva-extsdk = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.4.0", features = ["carrier"] }
 ```
 
 When terva bumps a protocol, the matching proto crate re-mirrors before
@@ -121,7 +126,7 @@ your `Cargo.lock` so `--locked` builds are reproducible:
 
 ```toml
 [dependencies]
-terva-extsdk = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.3.4" }
+terva-extsdk = { git = "https://github.com/terva-sh/terva-sdk-rust", tag = "v0.4.0" }
 ```
 
 What changed between two tags — and what it means for code already

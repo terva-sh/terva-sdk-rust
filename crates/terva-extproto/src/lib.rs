@@ -1,4 +1,4 @@
-//! extproto frame types — terva's extension protocol, versions 1..5.
+//! extproto frame types — terva's extension protocol, versions 1..6.
 //!
 //! Mirrors `terva/packages/agent/extproto/extproto.go` struct-for-struct
 //! and field-for-field, in the same declaration order, so our serialized
@@ -9,7 +9,7 @@
 //!
 //! # Protocol compatibility
 //!
-//! Mirrors the **extension protocol 1..5** vocabulary. Frames the
+//! Mirrors the **extension protocol 1..6** vocabulary. Frames the
 //! extension produces are asserted byte-exact against the corpus
 //! mirrored from the host's `extproto_test.go`; host frames on decode.
 //! The protocol-5 chat tunnel carries **connproto** frames verbatim
@@ -328,6 +328,18 @@ pub struct RegisterCommandFromExt {
     pub description: String,
 }
 
+/// Data-only hints for a tool card. Unknown body renderers fall back to text.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ToolDisplay {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub subject: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub body: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub redact: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RegisterToolFromExt {
     pub name: String,
@@ -345,6 +357,9 @@ pub struct RegisterToolFromExt {
     /// Keep this tool advertised every turn even under lazy visibility.
     #[serde(default, skip_serializing_if = "is_false")]
     pub essential: bool,
+    /// Optional display metadata; absence preserves the previous frame shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<ToolDisplay>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

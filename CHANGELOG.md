@@ -9,6 +9,27 @@ changed, and what it means for code already written against the previous
 one. It is deliberately self-contained: the internal phase plan is not
 part of the published tree, so nothing here points at it.
 
+## 0.4.0 — parent context for thread admission (2026-10-01)
+
+The wire additions are compatible with older hosts. Rust callers that construct
+`MessageFromConn` with a struct literal must add `parent_chat_id` and
+`parent_chat_kind`, or use its default values.
+Callers that construct `RegisterToolFromExt` must also add `display: None`
+unless they supply tool-card display hints.
+
+- `MessageFromConn` carries the containing chat id and kind for a thread.
+- `FrameSink` sends those fields only after both peers negotiate
+  `chat_parents` on protocol 2. Older hosts receive the previous frame shape.
+- The connector and bridge template tag examples use this release.
+- The extension protocol preserves optional tool-card display hints and
+  matches the host's current golden corpus.
+
+- **`terva-extproto`'s compatibility statement reads 1..6.** Its module
+  header opened with "versions 1..5" and repeated that under Protocol
+  compatibility, while the crate has modelled the protocol-6 secret verbs
+  since 0.2.0. Every other source in the tree, including the protocol
+  history three lines below it, already said 6.
+
 ## 0.3.4 — the typing stop signal (2026-08-31)
 
 Additive; nothing written against 0.3.3 changes.

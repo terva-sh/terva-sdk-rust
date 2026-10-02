@@ -228,6 +228,12 @@ pub struct MessageFromConn {
     pub chat_title: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub scope_id: String,
+    /// The containing chat for a thread, negotiated through `chat_parents`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub parent_chat_id: String,
+    /// Explicit `dm`, `group`, or `channel`; empty grants no inheritance.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub parent_chat_kind: String,
     pub user_id: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub username: String,

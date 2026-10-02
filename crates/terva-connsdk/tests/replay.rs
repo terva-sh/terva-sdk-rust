@@ -49,6 +49,73 @@ fn config() -> ServeConfig {
 
 const HELLO_ACK: &str = r#"{"type":"hello_ack","protocol":2,"terva_version":"0.131.1","data_dir":"/tmp/e2e/data","capabilities":{"features":["message_ids","chat_kinds","asks","entities","chat_membership","edits_in","deletes_in","reactions_in","attachment_kinds"]}}"#;
 
+struct ParentService;
+
+impl Service for ParentService {
+    fn connect(&mut self, _: &Session, _: &FrameSink) -> Result<ConnectedFromConn, ConnectError> {
+        Ok(ConnectedFromConn::default())
+    }
+
+    fn on_connected(&mut self, _: &Session, sink: &FrameSink) {
+        sink.send(ConnFrame::Message(MessageFromConn {
+            chat_id: "opaque-thread".into(),
+            chat_kind: "thread".into(),
+            parent_chat_id: "room".into(),
+            parent_chat_kind: "dm".into(),
+            user_id: "owner".into(),
+            ..Default::default()
+        }));
+    }
+
+    fn command(&mut self, _: HostFrame, _: &Session, _: &FrameSink, responder: Responder) {
+        responder.err("unexpected command");
+    }
+}
+
+#[test]
+fn parent_context_requires_both_feature_declarations_and_protocol_two() {
+    for (protocol, connector, host) in [
+        (2, true, true),
+        (2, true, false),
+        (2, false, true),
+        (1, true, true),
+    ] {
+        let mut cfg = config();
+        cfg.protocol_min = 1;
+        if connector {
+            cfg.capabilities.features.push("chat_parents".into());
+        }
+        let features = if host { vec!["chat_parents"] } else { vec![] };
+        let ack = serde_json::json!({"type":"hello_ack", "protocol":protocol, "capabilities":{"features": features}});
+        let script = format!("{ack}\n{{\"type\":\"connect\"}}\n{{\"type\":\"shutdown\"}}\n");
+        let out = SharedBuf::default();
+        serve_on(
+            Cursor::new(script.into_bytes()),
+            out.clone(),
+            &cfg,
+            ParentService,
+        )
+        .unwrap();
+        let frames: Vec<serde_json::Value> = String::from_utf8(out.contents())
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let message = frames
+            .iter()
+            .find(|f| f["type"] == "message")
+            .expect("positive control message");
+        assert_eq!(message["chat_id"], "opaque-thread");
+        if protocol == 2 && connector && host {
+            assert_eq!(message["parent_chat_id"], "room");
+            assert_eq!(message["parent_chat_kind"], "dm");
+        } else {
+            assert!(message.get("parent_chat_id").is_none());
+            assert!(message.get("parent_chat_kind").is_none());
+        }
+    }
+}
+
 /// The e2e-loop connector re-implemented on our Service trait: connects as
 /// bot/bot, delivers one inbound message once connected, acks every send.
 struct LoopService;

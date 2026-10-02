@@ -690,6 +690,7 @@ impl Extension {
                     read_only: tool.read_only,
                     authority: tool.authority.map(Authority::as_str).unwrap_or("").into(),
                     essential: tool.essential,
+                    display: None,
                 }),
             )?;
         }

@@ -10,7 +10,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.4"
+version = "0.4.0"
 edition = "2021"
 license = "MIT"
 authors = ["Drew Short"]
@@ -25,6 +25,6 @@ tracing = "0.1"
 # wraps its binary output in std base64.
 age = "0.11"
 base64 = "0.22"
-terva-wire = { path = "crates/terva-wire", version = "0.3.4" }
-terva-env = { path = "crates/terva-env", version = "0.3.4" }
-terva-connproto = { path = "crates/terva-connproto", version = "0.3.4" }
+terva-wire = { path = "crates/terva-wire", version = "0.4.0" }
+terva-env = { path = "crates/terva-env", version = "0.4.0" }
+terva-connproto = { path = "crates/terva-connproto", version = "0.4.0" }
